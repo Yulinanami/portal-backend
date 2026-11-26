@@ -259,6 +259,12 @@
 - **核实后保留**：`dify` 分页 `while True`（有 100 页上限与“分页未前进”检测）、`aistation.parse_sort_epoch` 多格式时间解析、`news`/`documents` 的业务标识正则、`web`/`about` 对 `news`/`config` 服务层的正常组合调用。
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后 `news/context`、`about/context` 在未登录与管理员两种状态返回一致，`about.updated_at` 仍为东八区 `YYYY-MM-DD HH:MM`。
 
+### `2026-11-27` — Step 22：锁定 slowapi 版本
+- **背景**：`core/limiter.py` 通过 `limiter._storage_uri` / `_storage` / `_limiter` 切换存储后端，属库私有属性；slowapi 升级若改名不会报错，只会静默退回内存存储，导致多 Worker 下限流失效。
+- **完成项**：`pyproject.toml` 依赖由 `slowapi>=0.1.10` 收紧为 `slowapi==0.1.10`，`uv.lock` 同步；升级时须先复核 `limiter` 的存储属性命名。
+- **配置/迁移/接口变更**：无。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed（含登录 429 用例）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
