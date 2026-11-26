@@ -160,6 +160,14 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过；`uv run pytest -q` 24 passed。
 - **遗留与下一步**：后续批次转向性能与正确性修复（人员/消息改为 SQL 分页、上游回源 singleflight、`personal/records` 实现）。
 
+### `2026-11-27` — Step 11：人员与消息列表改为 SQL 筛选分页
+- **完成项**：
+  - `modules/users/service.py`：`list_people` 由「全表加载 + Python 过滤 + 内存切片」改为 SQL 下推——关键字（姓名/工号/邮箱，`%` 与 `_` 已转义）、部门、课题组、角色标签（中文→`role_code`）、状态标签（中文→`active`/`disabled`）均在 SQL 过滤，`ORDER BY id OFFSET/LIMIT` 分页；返回 `{items, page, page_size, total}`；当前页身份记录按 `user_id IN (...)` 批量加载，消除逐行查询。
+  - `modules/personal/service.py`：新增 `list_user_messages_page`，类型与已读筛选下推 SQL；`total` 为筛选后总数，`unread` 保持「全部未读数」语义；`/api/v1/messages` 改用该函数。`/api/v1/personal/home` 与 `read-all` 仍使用全量函数，契约未变。
+- **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更；响应字段与分页越界时 `400 分页参数超出范围` 的行为保持一致。
+- **验证结果**：`ruff` 通过；`mypy src` 通过（64 files）；`pytest -q` 24 passed；直连生产 MySQL 验证角色/状态/关键字/转义/分页 6 个场景全部正确；容器重建后线上接口复测通过，日志无异常。
+- **遗留与下一步**：`personal/home` 仍返回完整收件箱（按需再加 `limit`）；后续批次为上游回源 singleflight（#3）、无工号降级语义（#5）、`personal/records` 实现（#4）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

@@ -7,7 +7,6 @@ from typing import Any
 from fastapi import APIRouter, Body, Request, Response
 
 from portal.auth.session import AppSettings, CurrentAdmin, CurrentWriteAdmin, DBSession
-from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
 from portal.modules.users.service import (
@@ -41,8 +40,10 @@ async def get_people(
         group=group,
         role=role,
         status=status,
+        page=page,
+        page_size=page_size,
     )
-    return ok_response(slice_page(items, page=page, page_size=page_size))
+    return ok_response(items)
 
 
 @router.post("/api/v1/admin/people")

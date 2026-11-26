@@ -17,6 +17,7 @@ from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
 from portal.modules.personal.service import (
     list_user_messages,
+    list_user_messages_page,
     mark_messages_read,
     personal_overview_payload,
     query_operation_logs,
@@ -89,19 +90,16 @@ async def get_messages(
 ) -> Response:
     if read not in ("", "全部", "true", "false", "read", "unread", "已读", "未读"):
         raise HTTPException(400, "已读筛选不正确。")
-    items = await list_user_messages(
+    data = await list_user_messages_page(
         db,
         user_id=auth.user.id,
         owner_person_id=str(auth.person["id"]),
+        kind=kind,
+        read=read,
+        page=page,
+        page_size=page_size,
     )
-    unread = sum(1 for m in items if not m["read"])
-    if kind and kind != "全部":
-        items = [m for m in items if m["kind"] == kind]
-    if read and read != "全部":
-        want_read = read in ("true", "read", "已读")
-        items = [m for m in items if m["read"] == want_read]
-    paged = slice_page(items, page=page, page_size=page_size)
-    return ok_response({**paged, "unread": unread})
+    return ok_response(data)
 
 
 @router.post("/api/v1/messages/read-all")

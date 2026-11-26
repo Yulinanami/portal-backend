@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from portal.auth.service import write_audit_log
 from portal.core.config import Settings
 from portal.core.db import format_cst_date, utcnow_naive
+from portal.core.pagination import parse_page_args
 from portal.core.redis import RedisHelper
 from portal.db.models import AuditLog, Notification, User
 
@@ -69,6 +70,63 @@ async def list_user_messages(
         ).all()
     )
     return [serialize_message(r, owner_person_id=owner_person_id) for r in rows]
+
+
+async def list_user_messages_page(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    owner_person_id: str,
+    kind: str = "",
+    read: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    """分页读取个人消息：类型与已读筛选下推到 SQL，`unread` 恒为全部未读数。"""
+    p, s = parse_page_args(page, page_size, default_size=20, max_size=100)
+    conds: list[Any] = [
+        Notification.recipient_user_id == user_id,
+        Notification.retracted == 0,
+    ]
+    if kind and kind != "全部":
+        conds.append(Notification.kind == kind)
+    if read and read != "全部":
+        want_read = read in ("true", "read", "已读")
+        conds.append(
+            Notification.read_at.is_not(None) if want_read else Notification.read_at.is_(None)
+        )
+
+    total = int(
+        (await session.scalar(select(func.count(Notification.id)).where(*conds))) or 0
+    )
+    unread = int(
+        (
+            await session.scalar(
+                select(func.count(Notification.id)).where(
+                    Notification.recipient_user_id == user_id,
+                    Notification.retracted == 0,
+                    Notification.read_at.is_(None),
+                )
+            )
+        )
+        or 0
+    )
+    rows = (
+        await session.scalars(
+            select(Notification)
+            .where(*conds)
+            .order_by(Notification.occurred_at.desc(), Notification.id.desc())
+            .offset((p - 1) * s)
+            .limit(s)
+        )
+    ).all()
+    return {
+        "items": [serialize_message(r, owner_person_id=owner_person_id) for r in rows],
+        "page": p,
+        "page_size": s,
+        "total": total,
+        "unread": unread,
+    }
 
 
 async def mark_messages_read(

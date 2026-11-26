@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import (
@@ -21,6 +21,7 @@ from portal.auth.service import (
 from portal.core.config import Settings
 from portal.core.constants import ROLE_DESCRIPTIONS, ROLES
 from portal.core.db import utcnow_naive
+from portal.core.pagination import parse_page_args
 from portal.core.security import assert_version
 from portal.db.models import (
     Department,
@@ -43,41 +44,88 @@ async def list_people(
     group: str = "",
     role: str = "",
     status: str = "",
-) -> list[dict[str, Any]]:
-    users = list((await session.scalars(select(User).order_by(User.id.asc()))).all())
-    depts = {
-        d.id: d.name for d in (await session.scalars(select(Department))).all()
-    }
-    groups = {
-        g.id: g.name for g in (await session.scalars(select(ResearchGroup))).all()
-    }
-    ident_map: dict[int, list[UserAuthIdentity]] = {}
-    for ident in (await session.scalars(select(UserAuthIdentity))).all():
-        ident_map.setdefault(ident.user_id, []).append(ident)
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    """服务端筛选与分页：关键字、部门、课题组、角色、状态全部下推到 SQL。"""
+    p, s = parse_page_args(page, page_size, default_size=20, max_size=100)
 
-    q_norm = q.strip().casefold()
+    conds: list[Any] = []
+    keyword = q.strip()
+    if keyword:
+        like = _like_pattern(keyword)
+        conds.append(
+            or_(
+                User.name.ilike(like, escape="\\"),
+                User.employee_no.ilike(like, escape="\\"),
+                User.email.ilike(like, escape="\\"),
+            )
+        )
+    if department:
+        conds.append(Department.name == department)
+    if group:
+        conds.append(ResearchGroup.name == group)
+    if role:
+        role_code = LABEL_TO_ROLE.get(role)
+        conds.append(User.role_code == role_code if role_code else false())
+    if status:
+        status_code = {"启用": "active", "停用": "disabled"}.get(status)
+        conds.append(User.status == status_code if status_code else false())
+
+    total = int(
+        (
+            await session.scalar(
+                select(func.count(User.id))
+                .outerjoin(Department, Department.id == User.department_id)
+                .outerjoin(ResearchGroup, ResearchGroup.id == User.primary_group_id)
+                .where(*conds)
+            )
+        )
+        or 0
+    )
+    if total == 0:
+        return {"items": [], "page": p, "page_size": s, "total": 0}
+
+    rows = (
+        await session.execute(
+            select(User, Department.name, ResearchGroup.name)
+            .outerjoin(Department, Department.id == User.department_id)
+            .outerjoin(ResearchGroup, ResearchGroup.id == User.primary_group_id)
+            .where(*conds)
+            .order_by(User.id.asc())
+            .offset((p - 1) * s)
+            .limit(s)
+        )
+    ).all()
+
+    ids = [int(row[0].id) for row in rows]
+    ident_map: dict[int, list[UserAuthIdentity]] = {}
+    if ids:
+        identities = (
+            await session.scalars(
+                select(UserAuthIdentity).where(UserAuthIdentity.user_id.in_(ids))
+            )
+        ).all()
+        for ident in identities:
+            ident_map.setdefault(ident.user_id, []).append(ident)
+
     expected = settings.expected_issuer
-    items: list[dict[str, Any]] = []
-    for u in users:
-        p = serialize_person(
-            u,
-            department_name=depts.get(u.department_id or -1, ""),
-            group_name=groups.get(u.primary_group_id or -1, ""),
-            identities=ident_map.get(u.id, ()),
+    items = [
+        serialize_person(
+            user,
+            department_name=dept_name or "",
+            group_name=group_name or "",
+            identities=ident_map.get(user.id, ()),
             expected_issuer=expected,
         )
-        if q_norm and q_norm not in (p["name"] + p["code"] + p["email"]).casefold():
-            continue
-        if department and p["department"] != department:
-            continue
-        if group and p["group"] != group:
-            continue
-        if role and p["role"] != role:
-            continue
-        if status and p["status"] != status:
-            continue
-        items.append(p)
-    return items
+        for user, dept_name, group_name in rows
+    ]
+    return {"items": items, "page": p, "page_size": s, "total": total}
+
+
+def _like_pattern(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 async def _ensure_organization(
