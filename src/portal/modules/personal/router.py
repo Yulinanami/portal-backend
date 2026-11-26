@@ -6,7 +6,13 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 
-from portal.auth.session import CurrentUser, CurrentWriteUser, DBSession
+from portal.auth.session import (
+    AppSettings,
+    CacheRedis,
+    CurrentUser,
+    CurrentWriteUser,
+    DBSession,
+)
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
 from portal.modules.personal.service import (
@@ -54,6 +60,8 @@ async def personal_overview(
     request: Request,
     auth: CurrentUser,
     db: DBSession,
+    settings: AppSettings,
+    redis_helper: CacheRedis,
     days: int = 30,
 ) -> Response:
     if days not in (7, 30):
@@ -63,6 +71,9 @@ async def personal_overview(
         actor=auth.user,
         days=days,
         params=dict(request.query_params),
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_response(data)
 

@@ -11,7 +11,9 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
+from portal.core.config import Settings
 from portal.core.db import format_cst_date, utcnow_naive
+from portal.core.redis import RedisHelper
 from portal.db.models import AuditLog, Notification, User
 
 # Step 5 注册的实时上游概览回调类型（解耦个人中心与外部适配层循环依赖）。
@@ -228,6 +230,9 @@ async def personal_overview_payload(
     actor: User,
     days: int,
     params: dict[str, Any],
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool = False,
 ) -> dict[str, Any]:
     newapi_data: dict[str, Any] = {
         "state": "not_connected",
@@ -247,6 +252,9 @@ async def personal_overview_payload(
                 user=actor,
                 days=days,
                 params=params,
+                settings=settings,
+                redis_helper=redis_helper,
+                bypass_cache=bypass_cache,
             )
             newapi_data = {
                 **newapi_res,
@@ -263,7 +271,14 @@ async def personal_overview_payload(
 
     if _agent_snapshot_hook is not None:
         try:
-            dify_res = await _agent_snapshot_hook(session=session, user=actor, params=params)
+            dify_res = await _agent_snapshot_hook(
+                session=session,
+                user=actor,
+                params=params,
+                settings=settings,
+                redis_helper=redis_helper,
+                bypass_cache=bypass_cache,
+            )
             dify_data = {
                 **dify_res,
                 "state": (dify_res.get("_meta") or {}).get("state", "ready"),

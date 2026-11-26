@@ -1,0 +1,294 @@
+"""异步上游客户端基座：连接池超时、可选 CA 证书、短时熔断、按人/范围隔离缓存与有界重试。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ssl
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode, urlsplit
+
+import httpx
+import orjson
+from fastapi import HTTPException
+from redis.exceptions import RedisError
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
+
+from portal.core.config import Settings
+from portal.core.db import CST
+from portal.core.redis import RedisHelper
+
+DEFAULT_CONNECT_TIMEOUT = 5.0
+DEFAULT_READ_TIMEOUT = 10.0
+
+
+def cst_now_iso() -> str:
+    return datetime.now(CST).isoformat(timespec="seconds")
+
+
+def period_window(
+    days: int = 30,
+    params: dict[str, Any] | None = None,
+) -> tuple[dict[str, int], dict[str, str]]:
+    """计算基于东八区自然日的起止 Unix 时间戳与日期标签。"""
+    p = params or {}
+    try:
+        end = date.fromisoformat(str(p["to"])) if p.get("to") else datetime.now(CST).date()
+        start = (
+            date.fromisoformat(str(p["from"]))
+            if p.get("from")
+            else end - timedelta(days=days - 1)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, "日期必须使用YYYY-MM-DD格式。") from exc
+    if start > end:
+        raise HTTPException(400, "开始日期不能晚于结束日期。")
+    return (
+        {
+            "start_timestamp": int(datetime.combine(start, time(), CST).timestamp()),
+            "end_timestamp": int(
+                datetime.combine(end + timedelta(days=1), time(), CST).timestamp()
+            ),
+        },
+        {"from": str(start), "to": str(end)},
+    )
+
+
+def build_result_meta(
+    data: dict[str, Any],
+    system: str,
+    *,
+    scope: str = "self",
+    missing: Sequence[str] | None = None,
+    as_of: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    missing_list = list(missing or ())
+    meta: dict[str, Any] = {
+        "data_origin": "api",
+        "storage": "upstream",
+        "scope": scope,
+        "state": "partial" if missing_list else "ready",
+        "sources": [system],
+        "missing_fields": missing_list,
+        "as_of": as_of or cst_now_iso(),
+    }
+    if extra:
+        meta.update(extra)
+    out = dict(data)
+    out["_meta"] = meta
+    return out
+
+
+def make_missing_section(message: str, fields: Sequence[str] | None = None) -> dict[str, Any]:
+    return {
+        "items": [],
+        "total": None,
+        "state": "not_connected",
+        "scope": "self",
+        "message": message,
+        "missing_fields": list(fields or ()),
+    }
+
+
+def extract_source_items(value: Any, *, upstream_name: str = "源平台") -> list[Any]:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for key in ("items", "data"):
+            inner = value.get(key)
+            if isinstance(inner, list):
+                return inner
+    raise HTTPException(502, f"{upstream_name}列表结构与已知协议不一致。")
+
+
+async def collect_sections(queries: dict[str, Awaitable[Any]]) -> dict[str, dict[str, Any]]:
+    names = list(queries)
+    values = await asyncio.gather(*queries.values(), return_exceptions=True)
+    sections: dict[str, dict[str, Any]] = {}
+    stamp = cst_now_iso()
+    for key, val in zip(names, values, strict=True):
+        if isinstance(val, HTTPException):
+            sections[key] = {
+                "state": "forbidden" if val.status_code in (401, 403) else "failed",
+                "data": None,
+                "message": str(val.detail),
+                "status": val.status_code,
+                "as_of": stamp,
+            }
+        elif isinstance(val, BaseException):
+            sections[key] = {
+                "state": "failed",
+                "data": None,
+                "message": str(val),
+                "status": 502,
+                "as_of": stamp,
+            }
+        else:
+            sections[key] = {"state": "ready", "data": val, "as_of": stamp}
+    return sections
+
+
+def validate_base_url(
+    base_url: str,
+    *,
+    system: str,
+    require_https: bool = False,
+) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        raise HTTPException(503, f"{system} 基础地址尚未配置。")
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as exc:
+        raise HTTPException(503, f"{system} 基础地址格式不正确。") from exc
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        raise HTTPException(503, f"{system} 基础地址必须是不含凭据的 HTTP/HTTPS 地址。")
+    if require_https and parsed.scheme != "https":
+        raise HTTPException(503, f"{system} 必须使用 HTTPS 及可信 CA。")
+    return cleaned
+
+
+def resolve_ssl_verify(
+    *,
+    verify: bool = True,
+    ca_file: str = "",
+) -> bool | ssl.SSLContext:
+    if not verify:
+        return False
+    cleaned_ca = ca_file.strip()
+    if cleaned_ca:
+        path = Path(cleaned_ca)
+        if not path.is_file():
+            raise HTTPException(503, f"配置的上游 CA 证书文件不存在：{cleaned_ca}")
+        return ssl.create_default_context(cafile=str(path))
+    return True
+
+
+class _TransientUpstreamError(Exception):
+    """可安全重试的瞬时连接/超时故障（仅用于幂等 GET）。"""
+
+
+async def async_http_request(
+    *,
+    method: str,
+    url: str,
+    headers: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    json_body: Any = None,
+    verify: bool | ssl.SSLContext = True,
+    timeout_seconds: float = DEFAULT_READ_TIMEOUT,
+    cookies: dict[str, str] | None = None,
+) -> httpx.Response:
+    """使用 httpx.AsyncClient 发起直连请求（禁止重定向，避免 Authorization 外泄）。"""
+    client_timeout = httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT)
+
+    async def _do_once() -> httpx.Response:
+        async with httpx.AsyncClient(
+            verify=verify,
+            timeout=client_timeout,
+            follow_redirects=False,
+        ) as client:
+            return await client.request(
+                method=method,
+                url=url,
+                headers=headers,
+                params=params,
+                json=json_body,
+                cookies=cookies,
+            )
+
+    if method.upper() == "GET":
+        @retry(
+            stop=stop_after_attempt(2),
+            wait=wait_fixed(0.2),
+            retry=retry_if_exception_type(_TransientUpstreamError),
+            reraise=True,
+        )
+        async def _get_with_retry() -> httpx.Response:
+            try:
+                return await _do_once()
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+                raise _TransientUpstreamError(str(exc)) from exc
+
+        try:
+            return await _get_with_retry()
+        except _TransientUpstreamError as exc:
+            raise httpx.ConnectError(str(exc)) from exc
+
+    return await _do_once()
+
+
+class ScopedUpstreamCache:
+    """按 system + scope 强隔离的 Redis 缓存与熔断器封装。"""
+
+    def __init__(self, redis_helper: RedisHelper, settings: Settings) -> None:
+        self.redis = redis_helper
+        self.settings = settings
+
+    @staticmethod
+    def build_key(
+        system: str,
+        scope: str,
+        path: str,
+        params: dict[str, Any] | None = None,
+    ) -> str:
+        query_norm = urlencode(sorted((str(k), str(v)) for k, v in (params or {}).items()))
+        raw = f"{path}?{query_norm}"
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        return f"portal:cache:{system}:{scope}:{digest}"
+
+    async def get_or_fetch(
+        self,
+        *,
+        system: str,
+        scope: str,
+        path: str,
+        params: dict[str, Any] | None,
+        ttl_seconds: int,
+        bypass_cache: bool,
+        fetcher: Callable[[], Awaitable[Any]],
+        circuit_breaker: bool = True,
+    ) -> Any:
+        key = self.build_key(system, scope, path, params)
+        if bypass_cache:
+            try:
+                await self.redis.delete(key)
+            except RedisError:
+                pass
+        else:
+            try:
+                cached = await self.redis.get_json(key)
+                if cached is not None:
+                    return cached
+            except RedisError:
+                pass
+
+        if circuit_breaker and await self.redis.is_breaker_open(system):
+            raise HTTPException(503, f"{system} 服务近期连续故障，已临时熔断降级，请稍后重试。")
+
+        try:
+            value = await fetcher()
+        except HTTPException as exc:
+            if circuit_breaker and exc.status_code in (502, 503, 504):
+                await self.redis.record_upstream_failure(system)
+            raise
+
+        if circuit_breaker:
+            await self.redis.reset_breaker(system)
+
+        if ttl_seconds > 0:
+            try:
+                await self.redis.set_json(key, value, ttl_seconds=ttl_seconds)
+            except (RedisError, TypeError, orjson.JSONEncodeError):
+                pass
+        return value

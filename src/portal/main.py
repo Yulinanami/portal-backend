@@ -16,11 +16,18 @@ from portal.core.limiter import configure_limiter, limiter
 from portal.core.logging import configure_logging
 from portal.core.redis import close_redis, init_redis
 from portal.core.responses import register_exception_handlers
+from portal.integrations.aistation.router import router as aistation_router
+from portal.integrations.dify.router import router as dify_router
+from portal.integrations.dify.service import fetch_agent_snapshot
+from portal.integrations.newapi.router import router as newapi_router
+from portal.integrations.newapi.service import fetch_model_overview
+from portal.integrations.research_data.router import router as research_data_router
 from portal.modules.about.router import router as about_router
 from portal.modules.config.router import router as config_router
 from portal.modules.documents.router import router as documents_router
 from portal.modules.news.router import router as news_router
 from portal.modules.personal.router import router as personal_router
+from portal.modules.personal.service import register_personal_overview_hooks
 from portal.modules.users.router import router as users_router
 from portal.modules.web.router import router as web_router
 
@@ -54,6 +61,8 @@ def create_app(
         lifespan=_default_lifespan if manage_lifespan else None,
     )
     app.state.settings = cfg
+    if settings is not None:
+        app.dependency_overrides[get_settings] = lambda: cfg
     configure_limiter(cfg)
     app.state.limiter = limiter
 
@@ -70,6 +79,11 @@ def create_app(
 
     app.add_middleware(CorrelationIdMiddleware)
 
+    register_personal_overview_hooks(
+        model_overview=fetch_model_overview,
+        agent_snapshot=fetch_agent_snapshot,
+    )
+
     app.include_router(auth_router)
     app.include_router(config_router)
     app.include_router(users_router)
@@ -77,5 +91,9 @@ def create_app(
     app.include_router(about_router)
     app.include_router(documents_router)
     app.include_router(personal_router)
+    app.include_router(newapi_router)
+    app.include_router(aistation_router)
+    app.include_router(dify_router)
+    app.include_router(research_data_router)
     app.include_router(web_router)
     return app

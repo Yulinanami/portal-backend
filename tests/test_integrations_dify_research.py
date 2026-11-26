@@ -1,0 +1,350 @@
+"""Step 5 验收测试：Dify（个人会话隔离、单次 401 重试、实时收藏、局部失败）与科研数据接口。"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from portal.db.models import User
+from tests.conftest import PortalClientTuple, login_as
+
+
+async def test_dify_favorites_isolation_retry_and_partial_snapshot(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+    cfg.dify_session_endpoint = "http://bridge.local/dify/session"
+    cfg.dify_session_secret = "sess-secret"
+
+    async with factory() as s:
+        user_a = User(employee_no="EMP-A", name="科研员A", role_code="member", status="active")
+        user_b = User(employee_no="EMP-B", name="新用户B", role_code="member", status="active")
+        s.add_all([user_a, user_b])
+        await s.commit()
+
+    a_starred: set[str] = {"app-draft"}
+    datasets_broken = True
+    star_post_attempts = 0
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        nonlocal star_post_attempts
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        qs = parse_qs(parsed.query)
+        for k, v in (kwargs.get("params") or {}).items():
+            qs[str(k)] = [str(v)]
+        cookies = kwargs.get("cookies") or {}
+        req = httpx.Request(method, str(url))
+
+        if parsed.path == "/dify/session":
+            if qs.get("service") == ["1"]:
+                return httpx.Response(
+                    200,
+                    json={"data": {"access_token": "svc-jwt", "csrf_token": "svc-csrf"}},
+                    request=req,
+                )
+            emp = (qs.get("employee_no") or [""])[0]
+            if emp == "EMP-B":
+                return httpx.Response(404, json={"detail": "not found"}, request=req)
+            return httpx.Response(
+                200,
+                json={"data": {"access_token": f"jwt-{emp}", "csrf_token": f"csrf-{emp}"}},
+                request=req,
+            )
+
+        if parsed.path == "/console/api/workspaces/current/summary":
+            return httpx.Response(
+                200, json={"id": "ws-1", "name": "ZAAS", "role": "owner"}, request=req
+            )
+
+        if parsed.path == "/console/api/workspaces/current/model-providers":
+            return httpx.Response(200, json={"data": []}, request=req)
+
+        if parsed.path == "/console/api/apps":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "app-pub",
+                            "name": "公开助手",
+                            "mode": "chat",
+                            "description": "published bot",
+                            "is_starred": True,
+                        }
+                    ],
+                    "has_more": False,
+                    "total": 1,
+                },
+                request=req,
+            )
+
+        if parsed.path == "/console/api/apps/app-pub":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "app-pub",
+                    "mode": "chat",
+                    "enable_site": True,
+                    "site": {"code": "pub1"},
+                },
+                request=req,
+            )
+
+        if parsed.path == "/console/api/apps/app-pub/chat-conversations":
+            return httpx.Response(200, json={"data": []}, request=req)
+
+        if parsed.path == "/console/api/datasets":
+            if datasets_broken:
+                return httpx.Response(500, json={"message": "boom"}, request=req)
+            return httpx.Response(
+                200, json={"data": [], "has_more": False, "total": 0}, request=req
+            )
+
+        if parsed.path == "/console/api/apps/starred":
+            assert cookies.get("__Host-access_token") != "svc-jwt"
+            rows = [{"id": aid, "name": f"App-{aid}", "mode": "chat"} for aid in sorted(a_starred)]
+            return httpx.Response(
+                200,
+                json={"data": rows, "has_more": False, "total": len(rows)},
+                request=req,
+            )
+
+        if parsed.path.endswith("/star"):
+            app_id = parsed.path.split("/")[-2]
+            if method == "POST":
+                star_post_attempts += 1
+                if star_post_attempts == 1:
+                    return httpx.Response(401, json={"message": "expired"}, request=req)
+                a_starred.add(app_id)
+                return httpx.Response(200, json={"result": "success"}, request=req)
+            a_starred.discard(app_id)
+            return httpx.Response(200, json={"result": "success"}, request=req)
+
+        if parsed.path == "/console/api/explore/apps":
+            return httpx.Response(
+                200,
+                json={
+                    "categories": ["科研"],
+                    "recommended_apps": [
+                        {
+                            "app_id": "tpl-1",
+                            "categories": ["科研"],
+                            "description": "demo",
+                            "app": {"name": "模板1", "mode": "chat"},
+                        }
+                    ],
+                },
+                request=req,
+            )
+
+        raise AssertionError(f"Unexpected Dify URL: {method} {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    a_hdrs = await login_as(client, redis_helper, cfg, user_a)
+
+    agents_resp = await client.get("/api/v1/agents?section=published", headers=a_hdrs)
+    assert agents_resp.status_code == 200
+    assert agents_resp.json()["data"]["items"][0]["is_starred"] is False
+
+    snap_resp = await client.get("/api/v1/agents/snapshot", headers=a_hdrs)
+    assert snap_resp.status_code == 200
+    snap_data = snap_resp.json()["data"]
+    assert snap_data["apps"]["state"] == "ready"
+    assert snap_data["datasets"]["state"] == "failed"
+    assert snap_data["model_ready"] is False
+    target_id = snap_data["targets"]["app-pub"]
+
+    fav_resp = await client.get("/api/v1/favorites", headers=a_hdrs)
+    assert fav_resp.status_code == 200
+    assert [x["agent_id"] for x in fav_resp.json()["data"]["items"]] == ["app-draft"]
+
+    put_resp = await client.put(f"/api/v1/favorites/{target_id}", headers=a_hdrs)
+    assert put_resp.status_code == 200
+    assert star_post_attempts == 2
+    assert {x["agent_id"] for x in put_resp.json()["data"]["items"]} == {"app-draft", "app-pub"}
+
+    b_hdrs = await login_as(client, redis_helper, cfg, user_b)
+    fav_b = await client.get("/api/v1/favorites", headers=b_hdrs)
+    assert fav_b.status_code == 200
+    assert fav_b.json()["data"]["items"] == []
+
+    cfg.dify_session_endpoint = ""
+    cfg.dify_sso_bridge = ""
+    cfg.dify_console_email = "shared@example.test"
+    cfg.dify_console_password = "shared-password"
+    fav_503 = await client.get("/api/v1/favorites", headers=a_hdrs)
+    assert fav_503.status_code == 503
+
+
+async def test_research_not_connected_fallback_and_personal_overview_hooks(
+    portal_client: PortalClientTuple,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+    cfg.research_token = ""
+    cfg.datahub_token = ""
+
+    async with factory() as s:
+        member = User(employee_no="EMP-R", name="科研", role_code="member", status="active")
+        s.add(member)
+        await s.commit()
+
+    hdrs = await login_as(client, redis_helper, cfg, member)
+
+    res_ov = await client.get("/api/v1/research/overview", headers=hdrs)
+    assert res_ov.status_code == 200
+    ov_data = res_ov.json()["data"]
+    assert ov_data["state"] == "not_connected"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", ov_data["as_of"])
+    assert ov_data["frontend"]["research_usage"] == []
+
+    data_stat = await client.get("/api/v1/data/statistics", headers=hdrs)
+    assert data_stat.status_code == 200
+    assert data_stat.json()["data"]["state"] == "not_connected"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data_stat.json()["data"]["as_of"])
+
+    pers = await client.get("/api/v1/personal/overview?days=7", headers=hdrs)
+    assert pers.status_code == 200
+    assert set(pers.json()["data"]) >= {"newapi", "dify", "research", "records"}
+
+
+async def test_research_and_datahub_configured_integration_endpoints(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+    cfg.research_token = "res-tok"
+    cfg.datahub_token = "data-tok"
+
+    async with factory() as s:
+        member = User(employee_no="EMP-R2", name="科研2", role_code="member", status="active")
+        s.add(member)
+        await s.commit()
+
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        req = httpx.Request(method, str(url))
+        hdrs = {str(k).lower(): str(v) for k, v in (kwargs.get("headers") or {}).items()}
+        if parsed.netloc == "research.ai.izaas.cn":
+            assert hdrs.get("authorization") == "Bearer res-tok"
+            if parsed.path == "/integration/v1/research/statistics":
+                return httpx.Response(
+                    200,
+                    json={
+                        "meta": {"as_of": "2026-11-26"},
+                        "overview": {
+                            "literature": 12,
+                            "compiled": 10,
+                            "knowledge_pages": 5,
+                            "pending": 2,
+                        },
+                        "daily": [
+                            {
+                                "date": "2026-11-26",
+                                "added": 2,
+                                "compiled": 1,
+                                "completed_tasks": {"chart": 3},
+                            }
+                        ],
+                    },
+                    request=req,
+                )
+            if parsed.path == "/integration/v1/research/literature":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "literature_id": "p1",
+                                "title": "水稻抗逆",
+                                "source_channel": "pdf",
+                                "compile_status": "compiled",
+                                "updated_at": "2026-11-26",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
+        if parsed.netloc == "datahub.ai.izaas.cn":
+            assert hdrs.get("authorization") == "Bearer data-tok"
+            if parsed.path == "/integration/v1/data/statistics":
+                return httpx.Response(
+                    200,
+                    json={
+                        "meta": {"as_of": "2026-11-26"},
+                        "daily": [{"date": "2026-11-26", "datasets": 4, "files": 120}],
+                    },
+                    request=req,
+                )
+            if parsed.path == "/integration/v1/data/activities":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "kind": "dataset_update",
+                                "occurred_at": "2026-11-26 10:00",
+                                "title": "表型库更新",
+                                "summary": "新增样本",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
+            if parsed.path == "/integration/v1/data/datasets":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "dataset_id": "ds-1",
+                                "name": "水稻表型库",
+                                "type": "image",
+                                "file_count": 1200,
+                                "access_mode": "open",
+                                "updated_at": "2026-11-26",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
+        raise AssertionError(f"Unexpected integration URL: {method} {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    hdrs = await login_as(client, redis_helper, cfg, member)
+    r_ov = await client.get("/api/v1/research/overview?days=7", headers=hdrs)
+    assert r_ov.status_code == 200
+    assert r_ov.json()["data"]["state"] == "ready"
+    assert r_ov.json()["data"]["overview"]["literature"] == 12
+
+    d_stat = await client.get("/api/v1/data/statistics?days=7", headers=hdrs)
+    assert d_stat.status_code == 200
+    assert d_stat.json()["data"]["state"] == "ready"
+    assert d_stat.json()["data"]["current"]["datasets"] == 4
+
+    d_cat = await client.get("/api/v1/data/catalog", headers=hdrs)
+    assert d_cat.status_code == 200
+    assert d_cat.json()["data"]["items"][0]["name"] == "水稻表型库"

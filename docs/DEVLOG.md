@@ -6,7 +6,7 @@
 
 ## 1. 当前状态总览
 
-- **当前阶段**：已完成 **Step 4**（人员与配置、新闻/Volume 图片、中心概况、文档库、个人中心及前端宿主），正在推进 **Step 5：五大外部平台异步适配层（`integrations/*`）**
+- **当前阶段**：已完成 **Step 5**（五大外部平台异步适配与容错），正在推进 **Step 6：老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排**
 - **最近更新**：`2026-11-26`
 
 | 阶段 | 内容摘要 | 状态 | 对应依据 / 交付物 |
@@ -17,8 +17,8 @@
 | **Step 2** | 工程骨架（`pyproject.toml`、`uv`、`.env.example`、`core/*`、`db/models.py`、Alembic `0001`、`cli.py`） | ✅ 已完成 | `src/portal/core/*`、`src/portal/db/*`、`alembic/`、`tests/test_core_and_models.py` |
 | **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | ✅ 已完成 | `src/portal/auth/*`、`src/portal/main.py`、`tests/test_auth.py` |
 | **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ✅ 已完成 | `src/portal/modules/{config,users,news,about,documents,personal,web}/*` |
-| **Step 5** | 五大外部平台异步适配层（`integrations/*`） | 🔄 进行中 | 见实施计划 Step 5 |
-| **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | ⬜ 待开始 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
+| **Step 5** | 五大外部平台异步适配层（`integrations/*`） | ✅ 已完成 | `src/portal/integrations/{base,newapi,aistation,dify,research_data}/*` |
+| **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | 🔄 进行中 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
 | **Step 7** | 静态门禁、自动化测试套件与容器构建验收 | ⬜ 待开始 | `ruff`、`mypy`、`pytest`、`docker compose config` |
 
 ---
@@ -93,6 +93,22 @@
   - `uv run pytest -v`：17 passed in 3.34s，0 warnings。
 - **遗留与下一步**：
   - 推进 **Step 5：五大外部平台异步适配层（`integrations/*`）**。
+
+### `2026-11-26` — Step 5：五大外部平台异步适配层（`integrations/*`）
+- **完成项**：
+  - 实现异步适配基座 `src/portal/integrations/base.py`：统一 `httpx.AsyncClient`（`follow_redirects=False`、按 `timeout_seconds` 精细超时、`tenacity` 仅 GET 幂等退避重试）、可配 CA/HTTPS 验证、按 `system + scope` 强隔离的 Redis 缓存与上游短时熔断。
+  - 实现 `integrations/newapi`：`UserPlatformCredential` Fernet 加密绑定与解绑、多 Worker Redis Fernet 管理员会话、F02 模型筛选非可变深拷贝、F04/F05 `pricing` vs `available` 与个人令牌 `401` 优雅回退、密钥创建 `50B` 校验、明文揭示上游 `POST /api/token/{id}/key` 并将 `401/403` 统一映射为门户 `403`、CSV BOM 防公式注入与流完整性核对、`ModelView.vue` 驾驶舱聚合。
+  - 实现 `integrations/aistation`：`gmssl` 国密 SM2 (`C1C2C3 mode=0`)、可配 CA、`Redis` 加密共享 SM2 Token 与单飞锁、F08/F09 任务/计量全量续页、F10 跨训练/开发/工作流时间戳倒序混合、F11 按类型区分容器与日志、F13/F14 `ResourceView.vue` `dashboard` 结构与 `days=7|30` 聚合、S05 缺失工号守卫。
+  - 实现 `integrations/dify`：个人 `DifySessionEndpoint` / `SSOBridge` / 个人凭据严格隔离（绝不回退工作区共享账号，未配置个人会话返回 `503`，Dify 未登录 `404` 降级为空收藏）、单次 `401` 重试（修复 F18）、保留草稿实时收藏与 `ExternalAppRef` 同步、`fetch_workspace_snapshot` 数据集局部失败隔离（修复 F19）与无并发 `AsyncSession` 访问冲突的快照聚合。
+  - 实现 `integrations/research_data`：`/integration/v1/*` 异步接入与未连通标准空态（有效东八区今日 `YYYY-MM-DD` `as_of` 与空数组 `[]`）。
+  - 装配 `src/portal/main.py` 全部集成路由，并通过 `personal/service.py`、`personal/router.py` 挂载 `model_overview` 与 `agent_snapshot` 实时钩子。
+- **配置/迁移/接口变更**：无数据库结构或外部契约变更。
+- **验证结果**：
+  - `uv run ruff check .`：通过（0 errors）。
+  - `uv run mypy src`：通过（64 source files，0 issues）。
+  - `uv run pytest -v`：23 passed in 14.91s，0 warnings（新增 `test_integrations_newapi.py`、`test_integrations_aistation.py`、`test_integrations_dify_research.py`）。
+- **遗留与下一步**：
+  - 进入 **Step 6**：编写只读老库迁新库脚本 `scripts/migrate_from_v1.py` 及单容器 `Dockerfile` / `docker-compose.yml` / `nginx/portal.conf`。
 
 ---
 
