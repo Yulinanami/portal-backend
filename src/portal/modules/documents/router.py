@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import orjson
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from portal.auth.session import CurrentAdmin, CurrentUser, CurrentWriteAdmin, DBSession
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
+from portal.modules.documents.schemas import DocumentImportIn, DocumentIn
 from portal.modules.documents.service import (
     get_document,
     import_documents_library,
@@ -34,8 +33,6 @@ async def get_documents(
     page_size: int = 20,
 ) -> Response:
     if "/admin/" in request.url.path and auth.user.role_code not in ("admin", "super_admin"):
-        from fastapi import HTTPException
-
         raise HTTPException(403, "仅管理员可以执行此操作。")
     items, lib_rev = await list_documents(db, q=q, module=module, kind=kind)
     paged = slice_page(items, page=page, page_size=page_size)
@@ -54,13 +51,13 @@ async def import_documents(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: DocumentImportIn,
 ) -> Response:
     expected = parse_if_match(request)
     res = await import_documents_library(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         expected_header_rev=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
@@ -101,12 +98,12 @@ async def get_single_document(
 async def create_document(
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: DocumentIn,
 ) -> Response:
     saved = await save_single_document(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -119,13 +116,13 @@ async def update_document(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: DocumentIn,
 ) -> Response:
     expected = parse_if_match(request)
     saved = await save_single_document(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         expected_version=expected,

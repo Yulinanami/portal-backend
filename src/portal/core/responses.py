@@ -93,6 +93,18 @@ def error_response(
     )
 
 
+def _format_validation_error(error: dict[str, Any]) -> str:
+    """把 Pydantic 错误定位到具体字段，便于前端与排查直接看出是哪个参数。"""
+    location = [
+        str(part)
+        for part in error.get("loc", ())
+        if part not in ("body", "query", "path", "header", "cookie")
+    ]
+    field = ".".join(location)
+    message = str(error.get("msg") or "参数校验失败")
+    return f"{field}: {message}" if field else message
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """为 FastAPI 实例注册全局统一异常处理器。"""
 
@@ -120,10 +132,10 @@ def register_exception_handlers(app: FastAPI) -> None:
         _request: Request, exc: RequestValidationError
     ) -> Response:
         errors = exc.errors()
-        first_msg = errors[0].get("msg", "参数校验失败") if errors else "参数校验失败"
+        detail = _format_validation_error(errors[0]) if errors else "参数校验失败"
         return error_response(
             code="INVALID_PARAMETERS",
-            message=f"请求参数不合法：{first_msg}",
+            message=f"请求参数不合法：{detail}",
             status_code=422,
         )
 

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from portal.auth.session import (
     AppSettings,
@@ -16,6 +14,7 @@ from portal.auth.session import (
 )
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
+from portal.modules.config.schemas import SettingsIn
 from portal.modules.config.service import build_config_and_platforms, save_admin_settings
 
 router = APIRouter()
@@ -64,13 +63,13 @@ async def update_admin_settings(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
-    payload: dict[str, Any] = Body(...),
+    payload: SettingsIn,
 ) -> Response:
     expected = parse_if_match(request)
     updated = await save_admin_settings(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         expected_version=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,

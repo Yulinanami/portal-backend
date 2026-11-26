@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from portal.auth.session import AppSettings, CurrentAdmin, CurrentWriteAdmin, DBSession
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
+from portal.modules.users.schemas import PersonIn
 from portal.modules.users.service import (
     list_people,
     role_statistics,
@@ -51,12 +50,12 @@ async def create_person(
     auth: CurrentWriteAdmin,
     db: DBSession,
     settings: AppSettings,
-    payload: dict[str, Any] = Body(...),
+    payload: PersonIn,
 ) -> Response:
     saved = await save_person(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         settings=settings,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
@@ -71,13 +70,13 @@ async def update_person(
     auth: CurrentWriteAdmin,
     db: DBSession,
     settings: AppSettings,
-    payload: dict[str, Any] = Body(...),
+    payload: PersonIn,
 ) -> Response:
     expected = parse_if_match(request)
     saved = await save_person(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         settings=settings,
         request_id=current_request_id(),
         client_ip=auth.client_ip,

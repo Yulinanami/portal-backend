@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from portal.auth.session import (
     AppSettings,
@@ -15,6 +13,7 @@ from portal.auth.session import (
 )
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
+from portal.modules.personal.schemas import ReadAllIn
 from portal.modules.personal.service import (
     fetch_personal_records,
     list_user_messages,
@@ -143,9 +142,9 @@ async def get_messages(
 async def read_all_messages(
     auth: CurrentWriteUser,
     db: DBSession,
-    payload: dict[str, Any] = Body(default_factory=dict),
+    payload: ReadAllIn | None = None,
 ) -> Response:
-    raw_ids = payload.get("notification_ids")
+    raw_ids = payload.notification_ids if payload is not None else None
     items = await mark_messages_read(
         db,
         actor=auth.user,

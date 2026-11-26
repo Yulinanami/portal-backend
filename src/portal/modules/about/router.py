@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from portal.auth.session import CurrentWriteAdmin, DBSession, OptionalAuth
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
+from portal.modules.about.schemas import AboutIn
 from portal.modules.about.service import get_public_about, save_about
 from portal.modules.news.router import PUBLIC_META, SHORT_CACHE
 
@@ -43,13 +42,13 @@ async def update_about(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: AboutIn,
 ) -> Response:
     expected = parse_if_match(request)
     saved = await save_about(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         expected_version=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,

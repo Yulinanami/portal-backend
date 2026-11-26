@@ -209,6 +209,15 @@
 - **验证结果**：`ruff` 通过；`mypy` 通过（67 source files）；`pytest -q` 24 passed；容器重建后 `research`/`data` 平台范围均 `ready`（文献 8/编译 4、日统计 7/动态 50），`catalog.total=60`、个人记录 `204`、`identity.id` 与 `person.id` 一致；素材删除接口 `409→200→404` 三种路径实测正确。
 - **遗留与下一步**：请求体仍是 `dict[str, Any]` 直传，缺 Pydantic 模型（下一批按模块补，需同步对齐错误码）；AIStation 需运维提供 CA 文件；文档库与个人素材的既有测试数据待清理。
 
+### `2026-11-27` — Step 16：写接口请求体改用 Pydantic 模型
+- **完成项**：
+  - 新增 7 个 `schemas.py`：`modules/news`（文章/栏目/图片/状态）、`modules/users`（人员）、`modules/config`（系统配置）、`modules/about`（概况）、`modules/documents`（单篇/整库导入）、`modules/personal`（批量已读）、`integrations/newapi`（令牌/密钥）。
+  - 16 处 `payload: dict[str, Any] = Body(...)` 全部替换为带类型的模型；栏目局部更新使用 `model_dump(exclude_unset=True)` 保持「未传即不改」，布尔与数字字段保留对 `"1"/"0"/"true"/"false"` 与数字字符串的兼容。
+  - `core/responses.py` 的校验错误改为定位到具体字段（`请求参数不合法：title: Field required`）；按评审意见删除英文→中文映射表，避免绑定 Pydantic 版本文案。
+- **配置/迁移/接口变更**：无表结构与环境变量变更。**缺失必填字段的状态码由 400 改为 422**（与 `docs/03` §1.1 既有约定一致），业务校验仍是 400/409，成功响应结构不变。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；容器重建后实测缺 `title` 返回 `422 INVALID_PARAMETERS` 且信息含字段名，创建/删除文章正常，栏目局部更新语义不变。
+- **遗留与下一步**：响应体仍由 `core/responses.py` 统一构造为 dict 封套，未引入响应模型（当前无强需求，避免过度建模）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

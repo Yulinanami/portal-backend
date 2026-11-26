@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from portal.auth.session import (
     AppSettings,
@@ -14,6 +12,7 @@ from portal.auth.session import (
     DBSession,
 )
 from portal.core.responses import current_request_id, ok_response
+from portal.integrations.newapi.schemas import CredentialIn, ModelKeyIn
 from portal.integrations.newapi.service import (
     clear_personal_credential,
     create_model_key,
@@ -57,12 +56,12 @@ async def model_credential_save(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
-    payload: dict[str, Any] = Body(...),
+    payload: CredentialIn,
 ) -> Response:
     res = await save_personal_credential(
         db,
         user=auth.user,
-        token=str(payload.get("token") or ""),
+        token=payload.token,
         settings=settings,
         redis_helper=redis_helper,
         request_id=current_request_id(),
@@ -201,12 +200,12 @@ async def model_key_create(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
-    payload: dict[str, Any] = Body(...),
+    payload: ModelKeyIn,
 ) -> Response:
     res = await create_model_key(
         session=db,
         user=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         settings=settings,
         redis_helper=redis_helper,
     )

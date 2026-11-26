@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from portal.auth.session import (
@@ -18,6 +17,12 @@ from portal.auth.session import (
 )
 from portal.core.responses import current_request_id, ok_response
 from portal.core.security import parse_if_match
+from portal.modules.news.schemas import (
+    NewsArticleIn,
+    NewsAssetIn,
+    NewsCategoryIn,
+    NewsStatusIn,
+)
 from portal.modules.news.service import (
     change_article_status,
     delete_article,
@@ -151,12 +156,12 @@ async def admin_categories(_auth: CurrentAdmin, db: DBSession) -> Response:
 async def create_category(
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsCategoryIn,
 ) -> Response:
     saved = await save_category(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(exclude_unset=True),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -169,13 +174,13 @@ async def update_category(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsCategoryIn,
 ) -> Response:
     expected = parse_if_match(request)
     saved = await save_category(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(exclude_unset=True),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         category_id=category_id,
@@ -209,9 +214,9 @@ async def upload_news_asset(
     auth: CurrentWriteAdmin,
     db: DBSession,
     settings: AppSettings,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsAssetIn,
 ) -> Response:
-    raw = str(payload.get("data_base64") or "").strip()
+    raw = payload.data_base64.strip()
     if raw.startswith("data:") and "," in raw:
         raw = raw.split(",", 1)[1]
     try:
@@ -221,7 +226,7 @@ async def upload_news_asset(
     result = await store_asset(
         db,
         actor=auth.user,
-        claimed_mime=payload.get("mime"),
+        claimed_mime=payload.mime,
         content=content,
         assets_dir=settings.news_assets_dir,
         request_id=current_request_id(),
@@ -262,12 +267,12 @@ async def admin_news_detail(value: str, _auth: CurrentAdmin, db: DBSession) -> R
 async def create_news(
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsArticleIn,
 ) -> Response:
     saved = await save_article(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -280,14 +285,14 @@ async def update_news(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsArticleIn,
 ) -> Response:
     target = _parse_news_id(value)
     expected = parse_if_match(request)
     saved = await save_article(
         db,
         actor=auth.user,
-        data=payload,
+        data=payload.model_dump(),
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         news_id=target,
@@ -302,7 +307,7 @@ async def patch_news_status(
     request: Request,
     auth: CurrentWriteAdmin,
     db: DBSession,
-    payload: dict[str, Any] = Body(...),
+    payload: NewsStatusIn,
 ) -> Response:
     target = _parse_news_id(value)
     expected = parse_if_match(request)
@@ -310,7 +315,7 @@ async def patch_news_status(
         db,
         actor=auth.user,
         news_id=target,
-        new_status=str(payload.get("status") or ""),
+        new_status=payload.status,
         expected_version=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
