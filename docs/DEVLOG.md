@@ -26,7 +26,7 @@
 ## 2. 已确认的关键设计与业务口径台账
 
 1. **工程独立与前端零修改**：新后端建于 `portal-backend`，`../portal-project` 全目录保持只读；原前端 Vue 3 源码不动，按构建产物复用。
-2. **技术选型与中间件**：Python 3.11+、FastAPI、SQLAlchemy 2.0 Async + `asyncmy` + Alembic、`redis:7-alpine`（会话/限流/隔离缓存/锁/上游会话）、`httpx` + `tenacity`、`Authlib`、`pwdlib[argon2]`、`cryptography`（`Fernet`）、`slowapi`、`structlog` + `asgi-correlation-id`。
+2. **技术选型与中间件**：Python 3.11+、FastAPI、SQLAlchemy 2.0 Async + `asyncmy` + Alembic、`redis:7-alpine`（会话/限流/隔离缓存/锁/上游会话）、`httpx` + `tenacity`、`joserfc`（RS256 验签与 JWKS）、`pwdlib[argon2]`、`cryptography`（`Fernet`）、`slowapi`、`structlog` + `asgi-correlation-id`。
 3. **部署与存储形态**：`auth` + `business` 收拢为单一 `portal` 容器；外部 MySQL 8 为主（另附 `--profile local-db` 可选本地库）；`news_assets` 图片二进制写入 Docker Volume 目录（`NEWS_ASSETS_DIR`），数据库仅保存元数据与 `sha256` 相对路径。
 4. **数据库与迁移策略**：从 0 设计 18 张业务表；废弃死表、旧会话/状态表与假数据表；通过 `scripts/migrate_from_v1.py` 只读抽取老库真实数据清洗加密后导入。
 5. **契约与边界拍板**：
@@ -152,6 +152,13 @@
 - **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更；`distributed_lock` 的调用签名与「未取到锁返回 `False`」语义保持不变。
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（64 source files）；`uv run pytest -q` 24 passed；容器重建后 `/api/v1/model/overview`、`/api/v1/agents/snapshot`、`/api/aistation/health` 均正常，`portal:lock:*` 无键残留。
 - **遗留与下一步**：第三批计划用 Authlib 替换手写 OIDC 客户端，需同步重写 OIDC 测试中的 mock。
+
+### `2026-11-27` — Step 10：复核 OIDC 选型，移除未使用的 Authlib
+- **背景**：原计划第三批「用 Authlib 替换手写 OIDC」。查证 `Authlib 1.9.10` 后确认其 `authlib.jose` 与 `authlib.integrations.httpx_client` 均已标记弃用（官方提示改用 `joserfc` 与 `httpx2`），且 `Authlib` 自身依赖 `joserfc>=1.6.8`；改用其 `AsyncOAuth2Client` 会重新引入每实例独立连接池、并需要额外引入 `httpx2`、导致 `tests/test_auth.py` 的 httpx mock 失效，净收益为负。
+- **完成项**：`uv remove authlib`（`pyproject.toml` / `uv.lock` 同步）；`docs/01` 技术栈表、`AGENTS.md` 选型清单、`docs/DEVLOG.md` 选型台账、`auth/oidc.py` 模块说明统一改为 `joserfc`。
+- **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更；仅移除一个从未被 import 的依赖。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过；`uv run pytest -q` 24 passed。
+- **遗留与下一步**：后续批次转向性能与正确性修复（人员/消息改为 SQL 分页、上游回源 singleflight、`personal/records` 实现）。
 
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown

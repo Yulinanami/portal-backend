@@ -1,4 +1,4 @@
-"""异步 OIDC 客户端：基于 httpx + Redis 发现/JWKS 缓存 + Authlib RS256 验签。"""
+"""异步 OIDC 客户端：基于 httpx 通信 + Redis 发现/JWKS 缓存 + joserfc RS256 验签。"""
 
 from __future__ import annotations
 

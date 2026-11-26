@@ -8,7 +8,7 @@
 
 - **核心使命**：在独立目录 `portal-backend` 下，使用 **Python 3.11+ / FastAPI / SQLAlchemy 2.0 (Async) / Alembic / Redis / httpx** 从 0 重写 AI4S 统一门户后端，**100% 保持既有 HTTP 契约、响应封套（`{code, message, request_id, data, meta}`）、乐观锁（`ETag` / `If-Match`）与安全机制**，确保现有前端无需改动即可接入。
 - **关键决策（不可擅自更改）**：
-  1. **不重复造轮子**：优先使用成熟开源库（`pydantic-settings`、`Authlib`、`pwdlib[argon2]`、`cryptography.fernet`、`slowapi`、`tenacity`、`structlog`、`asgi-correlation-id`、`orjson`、`uv`）。
+  1. **不重复造轮子**：优先使用成熟开源库（`pydantic-settings`、`joserfc`、`pwdlib[argon2]`、`cryptography.fernet`、`slowapi`、`tenacity`、`structlog`、`asgi-correlation-id`、`orjson`、`filetype`、`defusedcsv`、`markdown-it-py`、`uv`）。
   2. **容器收拢与基础设施**：合并原 `auth` + `business` 为单后端容器 `portal`，前置 `gateway`（Nginx TLS），引入 `redis:7-alpine` 托管会话 / 限流 / 隔离缓存 / 分布式锁，对接既有 `MySQL 8`（另提供 `--profile local-db` 本地开发数据库）。
   3. **配置统一**：唯一静态 `.env` + 数据库运行时平台配置（Redis `portal:config:snapshot` 缓存），彻底废除多份 `.env`、`platforms.local.json` 与运行时改写 `os.environ`。
   4. **从 0 建表 + 只迁数据**：重建 18 张精简规范业务表，`news_assets` 图片二进制落 Docker Volume 目录，通过 `scripts/migrate_from_v1.py` 只读抽取并清洗迁移老库有效数据。

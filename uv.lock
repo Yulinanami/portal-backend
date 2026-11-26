@@ -271,19 +271,6 @@ wheels = [
 ]
 
 [[package]]
-name = "authlib"
-version = "1.9.10"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cryptography" },
-    { name = "joserfc" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/7c/e1963d10d1d7203ca913a20e377893ec27489db27f5115f25ff50ef7b5bd/authlib-1.9.10.tar.gz", hash = "sha256:f7453c4a3f5975f94cc55223c4d48ff9c7d8d3b4e3d727ed2549edaeb9b85d50", size = 184323, upload-time = "2026-11-20T09:31:59.097Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b9/93/a93953ac475b32552eed564d40632ff0ce1db4241a52d9cdcb16ae0480b7/authlib-1.9.10-py2.py3-none-any.whl", hash = "sha256:c62d10e1b23945c6d4c578a16170bfefe4879bd23d4be62edea494993dce70aa", size = 267693, upload-time = "2026-11-20T09:31:57.716Z" },
-]
-
-[[package]]
 name = "certifi"
 version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
@@ -1367,7 +1354,6 @@ dependencies = [
     { name = "alembic" },
     { name = "asgi-correlation-id" },
     { name = "asyncmy" },
-    { name = "authlib" },
     { name = "cryptography" },
     { name = "defusedcsv" },
     { name = "email-validator" },
@@ -1406,7 +1392,6 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.3" },
     { name = "asgi-correlation-id", specifier = ">=4.3.3" },
     { name = "asyncmy", specifier = ">=0.2.9" },
-    { name = "authlib", specifier = ">=1.3.2" },
     { name = "cryptography", specifier = ">=43.0.0" },
     { name = "defusedcsv", specifier = ">=3.0.0" },
     { name = "email-validator", specifier = ">=2.2.0" },
