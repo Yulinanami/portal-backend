@@ -1,0 +1,322 @@
+"""Step 6 验收测试：老库只读抽数迁新（含 dry-run、加密、Volume 落盘与幂等重跑）。"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import sys
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from portal.core.crypto import TokenCipher
+from portal.db.base import Base
+from portal.db.models import (
+    AboutPage,
+    AuditLog,
+    Manual,
+    ManualVersion,
+    NewsArticle,
+    NewsAsset,
+    Notification,
+    Platform,
+    SystemSetting,
+    User,
+    UserAuthIdentity,
+    UserFavorite,
+    UserPlatformCredential,
+)
+
+# 兼容测试环境直接从根目录导入 scripts/migrate_from_v1.py
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from migrate_from_v1 import migrate_v1_to_v2  # noqa: E402
+
+_PNG_1X1 = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\x0bIDATx\xdac`\x00\x00\x00\x02\x00\x01"
+    b"\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _create_v1_source_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    cur = conn.cursor()
+    cur.executescript(
+        """
+        CREATE TABLE departments (
+            id INTEGER PRIMARY KEY, code TEXT, name TEXT, status TEXT,
+            created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE research_groups (
+            id INTEGER PRIMARY KEY, department_id INTEGER, code TEXT, name TEXT,
+            status TEXT, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE portal_endpoints (
+            code TEXT PRIMARY KEY, base_url TEXT, updated_at TEXT
+        );
+        CREATE TABLE portal_users (
+            id INTEGER PRIMARY KEY, employee_no TEXT, issuer TEXT, subject TEXT,
+            name TEXT, email TEXT, department_id INTEGER, primary_group_id INTEGER,
+            role_code TEXT, status TEXT, authz_revision INTEGER, row_version INTEGER,
+            created_at TEXT, updated_at TEXT, last_login_at TEXT, auth_email TEXT,
+            hashed_password TEXT, newapi_token TEXT, newapi_user_id INTEGER,
+            is_verified INTEGER
+        );
+        CREATE TABLE platforms (
+            id INTEGER PRIMARY KEY, code TEXT, name TEXT, state TEXT, enabled INTEGER,
+            entry_url TEXT, sso_mode TEXT, row_version INTEGER, updated_by INTEGER,
+            created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE platform_features (
+            id INTEGER PRIMARY KEY, platform_id INTEGER, feature_code TEXT, name TEXT,
+            entry_url TEXT, enabled INTEGER, sort INTEGER, row_version INTEGER,
+            updated_at TEXT
+        );
+        CREATE TABLE portal_settings (
+            id INTEGER PRIMARY KEY, message_types TEXT, row_version INTEGER,
+            manual_library_version INTEGER, updated_by INTEGER, updated_at TEXT
+        );
+        CREATE TABLE portal_news_categories (
+            id INTEGER PRIMARY KEY, code TEXT, name TEXT, sort_order INTEGER,
+            is_visible INTEGER, row_version INTEGER, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE portal_news_assets (
+            id INTEGER PRIMARY KEY, digest TEXT, mime TEXT, bytes BLOB, created_at TEXT
+        );
+        CREATE TABLE portal_news (
+            id INTEGER PRIMARY KEY, category_id INTEGER, title TEXT, summary TEXT,
+            body_markdown TEXT, cover_asset_id INTEGER, status TEXT, pinned INTEGER,
+            published_at TEXT, author_user_id INTEGER, author_name TEXT,
+            row_version INTEGER, created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE portal_about (
+            id INTEGER PRIMARY KEY, intro_markdown TEXT, org_markdown TEXT,
+            row_version INTEGER, updated_by INTEGER, updated_at TEXT
+        );
+        CREATE TABLE manuals (
+            id TEXT PRIMARY KEY, module_code TEXT, title TEXT, kind TEXT,
+            markdown TEXT, refs TEXT, row_version INTEGER, updated_by INTEGER,
+            created_at TEXT, updated_at TEXT
+        );
+        CREATE TABLE manual_versions (
+            id INTEGER PRIMARY KEY, manual_id TEXT, version INTEGER, title TEXT,
+            module_code TEXT, kind TEXT, markdown TEXT, refs TEXT,
+            updated_by INTEGER, created_at TEXT
+        );
+        CREATE TABLE source_objects (
+            id INTEGER PRIMARY KEY, source_system TEXT, source_namespace TEXT,
+            object_type TEXT, source_object_id TEXT, created_at TEXT
+        );
+        CREATE TABLE favorites (user_id INTEGER, object_ref_id INTEGER, created_at TEXT);
+        CREATE TABLE notifications (
+            id INTEGER PRIMARY KEY, source_system TEXT, source_event_id TEXT,
+            data_origin TEXT, source_namespace TEXT, seed_batch_id INTEGER,
+            recipient_user_id INTEGER, kind TEXT, title TEXT, description TEXT,
+            object_ref_id INTEGER, business_status TEXT, detail_url TEXT,
+            occurred_at TEXT, source_updated_at TEXT, received_at TEXT,
+            retracted INTEGER, access_revision TEXT
+        );
+        CREATE TABLE notification_reads (notification_id INTEGER, user_id INTEGER, read_at TEXT);
+        CREATE TABLE audit_logs (
+            id INTEGER PRIMARY KEY, actor_user_id INTEGER, actor_name TEXT,
+            action TEXT, object_type TEXT, object_id TEXT, result TEXT,
+            request_id TEXT, ip TEXT, detail TEXT, created_at TEXT
+        );
+        """
+    )
+    ts = "2026-11-26 10:00:00"
+    cur.execute(
+        "INSERT INTO departments VALUES (1, 'd-ai', '智算中心', 'active', ?, ?)",
+        (ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO research_groups VALUES (1, 1, 'g-crop', '智慧育种组', 'active', ?, ?)",
+        (ts, ts),
+    )
+    # 用户1：本地超管；用户2：OIDC 科研员（含明文 newapi_token）；用户3：演示脏数据
+    cur.execute(
+        """INSERT INTO portal_users VALUES
+        (1, NULL, NULL, NULL, '本地超管', 'null', 1, 1, 'super_admin', 'active',
+         2, 3, ?, ?, ?, 'admin@local', 'pbkdf2$100$salt$hash', NULL, NULL, 1),
+        (2, 'E002', 'http://192.168.200.136:8801', 'sub-2', '科研员2', 'e2@zaas.cn',
+         1, 1, 'researcher', 'active', 1, 1, ?, ?, ?, NULL, NULL,
+         'plain-sk-secret', 88, 1),
+        (3, 'DEMO-9', 'urn:portal:local-demo', 'demo-sub', '演示账号', 'd@d.cn',
+         1, 1, 'researcher', 'active', 1, 1, ?, ?, ?, NULL, NULL, 'demo-tok', 99, 1)
+        """,
+        (ts, ts, ts, ts, ts, ts, ts, ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO portal_endpoints VALUES "
+        "('model', 'https://llm.custom.local', ?), "
+        "('bridge', 'http://192.168.200.136:8801', ?)",
+        (ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO platforms VALUES "
+        "(1, 'research', '科研助手', 'connected', 1, 'https://res.local', 'oidc', 2, 1, ?, ?)",
+        (ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO platform_features VALUES "
+        "(1, 1, 'chart', '图表解析', 'https://res.local/chart', 1, 10, 1, ?)",
+        (ts,),
+    )
+    cur.execute(
+        "INSERT INTO portal_settings VALUES (1, '[\"任务通知\",\"系统公告\"]', 4, 7, 1, ?)",
+        (ts,),
+    )
+    sha = hashlib.sha256(_PNG_1X1).hexdigest()
+    cur.execute(
+        "INSERT INTO portal_news_assets VALUES (5, ?, 'image/png', ?, ?)",
+        (sha, _PNG_1X1, ts),
+    )
+    cur.execute(
+        "INSERT INTO portal_news_categories VALUES (1, 'news', '新闻', 10, 1, 1, ?, ?)",
+        (ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO portal_news VALUES "
+        "(10, 1, '老新闻', '摘要', '正文![图](/api/v1/news/assets/5)', 5, "
+        "'published', 1, ?, 3, '演示作者', 2, ?, ?)",
+        (ts, ts, ts),
+    )
+    cur.execute("INSERT INTO portal_about VALUES (1, '新简介', '新架构', 3, 1, ?)", (ts,))
+    cur.execute(
+        "INSERT INTO manuals VALUES "
+        "('m-1', 'global', '文档一', 'guide', '# Hi', 'R1', 2, 1, ?, ?)",
+        (ts, ts),
+    )
+    cur.execute(
+        "INSERT INTO manual_versions VALUES "
+        "(1, 'm-1', 1, '文档一', 'global', 'guide', '# Old', 'R1', 1, ?)",
+        (ts,),
+    )
+    cur.execute(
+        "INSERT INTO source_objects VALUES "
+        "(11, 'dify', 'portal-live', 'agent', 'dify-app-1', ?), "
+        "(12, 'dify', 'portal-demo', 'agent', 'demo-app', ?)",
+        (ts, ts),
+    )
+    cur.execute("INSERT INTO favorites VALUES (2, 11, ?), (3, 11, ?), (2, 12, ?)", (ts, ts, ts))
+    cur.execute(
+        """INSERT INTO notifications VALUES
+        (100, 'newapi', 'ev-live', 'live', 'live', NULL, 2, '任务通知',
+         '额度提醒', '说明', NULL, NULL, NULL, ?, ?, ?, 0, NULL),
+        (101, 'research', 'ev-seed', 'seed', 'seed', 1, 2, '任务通知',
+         '演示种子', '跳过', NULL, NULL, NULL, ?, ?, ?, 0, NULL)
+        """,
+        (ts, ts, ts, ts, ts, ts),
+    )
+    cur.execute("INSERT INTO notification_reads VALUES (100, 2, ?)", (ts,))
+    cur.execute(
+        "INSERT INTO audit_logs VALUES "
+        "(50, 3, '演示账号', 'demo.op', 'user', '3', 'success', 'req-1', "
+        "'127.0.0.1', '{\"x\":1}', ?)",
+        (ts,),
+    )
+    conn.commit()
+    conn.close()
+
+
+async def test_migrate_from_v1_dry_run_encryption_volume_and_idempotency(tmp_path: Path) -> None:
+    src_path = tmp_path / "v1_source.db"
+    dst_path = tmp_path / "v2_target.db"
+    assets_dir = tmp_path / "news-assets-vol"
+    secret = "migration-test-secret-key-at-least-32-chars"
+
+    _create_v1_source_db(src_path)
+    src_url = f"sqlite+aiosqlite:///{src_path}"
+    dst_url = f"sqlite+aiosqlite:///{dst_path}"
+
+    target_engine = create_async_engine(dst_url)
+    async with target_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await target_engine.dispose()
+
+    # 1. dry-run 不写入数据库也不落盘新闻图片
+    dry_stats = await migrate_v1_to_v2(
+        source_url=src_url,
+        target_url=dst_url,
+        assets_dir=assets_dir,
+        secret_key=secret,
+        dry_run=True,
+    )
+    assert dry_stats.dry_run is True
+    assert dry_stats.users_migrated == 2
+    assert dry_stats.users_skipped_demo == 1
+    assert not assets_dir.exists() or not any(assets_dir.rglob("*"))
+
+    # 2. 正式执行两次验证幂等性
+    stats_1 = await migrate_v1_to_v2(
+        source_url=src_url,
+        target_url=dst_url,
+        assets_dir=assets_dir,
+        secret_key=secret,
+        dry_run=False,
+    )
+    stats_2 = await migrate_v1_to_v2(
+        source_url=src_url,
+        target_url=dst_url,
+        assets_dir=assets_dir,
+        secret_key=secret,
+        dry_run=False,
+    )
+    assert stats_1.users_migrated == 2
+    assert stats_2.users_migrated == 2
+
+    check_engine = create_async_engine(dst_url)
+    factory = async_sessionmaker(check_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with factory() as s:
+            users = list((await s.scalars(select(User).order_by(User.id))).all())
+            assert [u.id for u in users] == [1, 2]
+            assert users[0].email is None  # 'null' 已清洗为 NULL
+
+            idents = list((await s.scalars(select(UserAuthIdentity))).all())
+            assert {(i.user_id, i.auth_type) for i in idents} == {
+                (1, "local_password"),
+                (2, "oidc"),
+            }
+
+            cred = await s.scalar(
+                select(UserPlatformCredential).where(UserPlatformCredential.user_id == 2)
+            )
+            assert cred is not None
+            assert TokenCipher(secret).decrypt_text(cred.encrypted_secret) == "plain-sk-secret"
+
+            model_plat = await s.scalar(select(Platform).where(Platform.code == "model"))
+            assert model_plat is not None and model_plat.base_url == "https://llm.custom.local"
+            sys_row = await s.get(SystemSetting, 1)
+            assert sys_row is not None and sys_row.manual_library_version == 7
+
+            asset = await s.get(NewsAsset, 5)
+            assert asset is not None
+            disk_file = assets_dir / asset.storage_rel_path
+            assert disk_file.is_file()
+            assert hashlib.sha256(disk_file.read_bytes()).hexdigest() == asset.sha256
+
+            article = await s.get(NewsArticle, 10)
+            assert article is not None
+            assert article.author_user_id is None  # 被跳过的演示作者置 NULL，避免悬空外键
+            assert article.author_name == "演示作者"
+
+            assert (await s.get(AboutPage, 1)) is not None
+            assert (await s.get(Manual, "m-1")) is not None
+            assert len(list((await s.scalars(select(ManualVersion))).all())) == 1
+
+            favs = list((await s.scalars(select(UserFavorite))).all())
+            assert len(favs) == 1 and favs[0].user_id == 2
+
+            notifs = list((await s.scalars(select(Notification))).all())
+            assert len(notifs) == 1
+            assert notifs[0].read_at is not None  # 合并 notification_reads 成功
+
+            audit = await s.get(AuditLog, 50)
+            assert audit is not None and audit.actor_user_id is None
+    finally:
+        await check_engine.dispose()

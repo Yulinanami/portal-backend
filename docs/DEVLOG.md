@@ -6,7 +6,7 @@
 
 ## 1. 当前状态总览
 
-- **当前阶段**：已完成 **Step 5**（五大外部平台异步适配与容错），正在推进 **Step 6：老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排**
+- **当前阶段**：已完成全部 **Step 0–7**（含老库只读迁新 ETL、单后端容器编排与全量静态/契约测试验收）
 - **最近更新**：`2026-11-26`
 
 | 阶段 | 内容摘要 | 状态 | 对应依据 / 交付物 |
@@ -18,8 +18,8 @@
 | **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | ✅ 已完成 | `src/portal/auth/*`、`src/portal/main.py`、`tests/test_auth.py` |
 | **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ✅ 已完成 | `src/portal/modules/{config,users,news,about,documents,personal,web}/*` |
 | **Step 5** | 五大外部平台异步适配层（`integrations/*`） | ✅ 已完成 | `src/portal/integrations/{base,newapi,aistation,dify,research_data}/*` |
-| **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | 🔄 进行中 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
-| **Step 7** | 静态门禁、自动化测试套件与容器构建验收 | ⬜ 待开始 | `ruff`、`mypy`、`pytest`、`docker compose config` |
+| **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | ✅ 已完成 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml`、`docker/*` |
+| **Step 7** | 静态门禁、自动化测试套件与容器编排验收 | ✅ 已完成 | `ruff`、`mypy`、`pytest`（24 passed）、`docker compose config`、原仓零改动核验 |
 
 ---
 
@@ -109,6 +109,21 @@
   - `uv run pytest -v`：23 passed in 14.91s，0 warnings（新增 `test_integrations_newapi.py`、`test_integrations_aistation.py`、`test_integrations_dify_research.py`）。
 - **遗留与下一步**：
   - 进入 **Step 6**：编写只读老库迁新库脚本 `scripts/migrate_from_v1.py` 及单容器 `Dockerfile` / `docker-compose.yml` / `nginx/portal.conf`。
+
+### `2026-11-26` — Step 6 & Step 7：老库只读 ETL、单后端容器编排与全量交付验收
+- **完成项**：
+  - 实现只读老库迁新工具 `scripts/migrate_from_v1.py`：支持 `--source-url`、`--target-url`、`--assets-dir`、`--secret-key`、`--include-demo` 与 `--dry-run`，自动过滤 `urn:portal:local-demo` 与 `DEMO-*` 演示账号及 `seed` 通知、清洗异常邮箱字面量、拆解 `user_auth_identities`（`local_password` / `oidc` / `msso`）、使用 `TokenCipher` 加密老库 `newapi_token`、合并 `platforms` + `portal_endpoints` + `portal_settings`、原子导出 `portal_news_assets.bytes` 至 Docker Volume 并读回校验 SHA256（含 sha256 重复资产 ID 重映射）、合并 `notification_reads` 至 `notifications.read_at` 并保障多次运行幂等。
+  - 实现单后端容器交付资产：`Dockerfile`（`node:22-alpine` 只读通过 Buildx `additional_contexts: frontend_src` 构建原前端 `dist` + `python:3.12-slim` + `uv` 非开发运行时 + 自动去除 `entrypoint.sh` CRLF）、`docker/entrypoint.sh`（支持 `init` 执行 `alembic upgrade head && portal-cli bootstrap`，`portal` 启动统一模块化应用）、`docker-compose.yml`（收拢为单一 `portal` 服务 + `gateway` Nginx + `redis:7-alpine` + 可选 `--profile local-db` `mysql:8.4` + `portal-news-assets` 持久卷）及 `docker/nginx/portal.conf`（`client_max_body_size 20m` 与全路径统一反代至 `portal:8000`）。
+  - 编写迁移回归测试 `tests/test_migrate_from_v1.py`，覆盖 `dry-run`、Fernet 加解密、Volume SHA256 落盘、演示数据过滤与幂等重跑。
+- **配置/迁移/接口变更**：新增 `scripts/migrate_from_v1.py`、`Dockerfile`、`docker/entrypoint.sh`、`docker/nginx/portal.conf`、`docker-compose.yml`；`docker-compose.yml` 通过 `additional_contexts.frontend_src` 只读引用 `../portal-project/frontend` 而不改动原工程。
+- **验证结果**：
+  - `uv run ruff check .`：通过（0 errors）。
+  - `uv run mypy src scripts`：通过（65 source files，0 issues）。
+  - `docker compose --env-file .env.example config` 与 `docker compose --profile local-db --env-file .env.example config`：均退出码 0，编排校验通过。
+  - `uv run pytest -v`：24 passed in 19.01s，0 failed / 0 skipped / 0 warnings。
+  - `git -C ../portal-project status -sb`：工作树洁净，原工程与前端源码零修改。
+- **遗留与下一步**：
+  - 全量计划阶段已完成，待部署阶段按 `.env` 填入真实生产秘钥并执行 `alembic upgrade head`、`migrate_from_v1.py`（若迁移老库）与 `docker compose up -d --build` 即可上线。
 
 ---
 

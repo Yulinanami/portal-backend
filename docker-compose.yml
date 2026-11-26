@@ -1,0 +1,117 @@
+name: portal-backend
+
+x-portal: &portal
+  image: ${PORTAL_IMAGE:-ai4s-portal-v2:local}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    additional_contexts:
+      frontend_src: ${PORTAL_FRONTEND_SRC:-../portal-project/frontend}
+  env_file:
+    - path: .env
+      required: false
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - portal-news-assets:/app/data/news-assets
+  environment: &portal-env
+    MYSQL_HOST: ${DOCKER_MYSQL_HOST:-host.docker.internal}
+    MYSQL_PORT: ${MYSQL_PORT:-3306}
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    FRONTEND_DIST_DIR: /app/frontend/dist
+    NEWS_ASSETS_DIR: /app/data/news-assets
+    COOKIE_SECURE: "1"
+  restart: unless-stopped
+
+services:
+  mysql:
+    # 本机没有现成 MySQL 时通过 --profile local-db 拉起；生产环境沿用外部已有 MySQL 8。
+    profiles: ["local-db"]
+    image: mysql:8.4
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-replace-with-local-root-password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-portal_v2}
+      MYSQL_USER: ${MYSQL_USER:-portal}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 .env 配置 MYSQL_PASSWORD}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - portal-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - portal-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  init:
+    <<: *portal
+    environment:
+      <<: *portal-env
+      PORTAL_SERVICE: init
+    depends_on:
+      redis:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+        required: false
+    restart: "no"
+
+  portal:
+    <<: *portal
+    environment:
+      <<: *portal-env
+      PORTAL_SERVICE: portal
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).read()",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+
+  gateway:
+    image: nginx:alpine
+    ports:
+      - "${PORTAL_BIND_HOST:-127.0.0.1}:${PORTAL_HTTPS_PORT:-8806}:443"
+    volumes:
+      - ./docker/nginx/portal.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${PORTAL_TLS_DIR:-../portal-project/src/portal/certs}:/etc/nginx/tls:ro
+    depends_on:
+      portal:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/healthz >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  portal-mysql:
+  portal-redis:
+  portal-news-assets:
