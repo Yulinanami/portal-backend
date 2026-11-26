@@ -218,6 +218,12 @@
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；容器重建后实测缺 `title` 返回 `422 INVALID_PARAMETERS` 且信息含字段名，创建/删除文章正常，栏目局部更新语义不变。
 - **遗留与下一步**：响应体仍由 `core/responses.py` 统一构造为 dict 封套，未引入响应模型（当前无强需求，避免过度建模）。
 
+### `2026-11-27` — Step 17：邮箱校验改用 `email-validator`
+- **完成项**：`modules/users/service.py` 删除手写正则 `EMAIL_RE`，改调 `email_validator.validate_email(..., check_deliverability=False)`；失败仍是 `422 邮箱格式不正确。`，行为与文案不变（`email-validator` 本就在依赖列表中，此前声明未用）。
+- **未采纳并回退**：曾尝试用 `limits` 公共 API 替换 `slowapi` 以规避对 `limiter._storage` 的私有属性赋值，实际代码比原 7 行配置更长、可读性更差。按「能用成熟封装就用成熟封装」的原则回退为 `slowapi` 装饰器方案（`@limiter.limit("30/minute")`），依赖与文档同步回滚。
+- **配置/迁移/接口变更**：无。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后非法邮箱返回 `422`，登录限流与防爆破行为不变。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

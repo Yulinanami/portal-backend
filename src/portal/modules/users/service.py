@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 from uuid import uuid4
 
+from email_validator import EmailNotValidError, validate_email
 from fastapi import HTTPException
 from sqlalchemy import delete, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,6 @@ from portal.db.models import (
     UserPlatformCredential,
 )
 
-EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 LABEL_TO_ROLE = {label: code for code, label in ROLES.items()}
 
 
@@ -211,8 +210,11 @@ async def save_person(
         raise HTTPException(422, "工号和姓名不能为空。")
     if not fields["department"] and fields["group"]:
         raise HTTPException(422, "填写课题组时必须填写部门。")
-    if fields["email"] and not EMAIL_RE.fullmatch(fields["email"]):
-        raise HTTPException(422, "邮箱格式不正确。")
+    if fields["email"]:
+        try:
+            validate_email(fields["email"], check_deliverability=False)
+        except EmailNotValidError as exc:
+            raise HTTPException(422, "邮箱格式不正确。") from exc
 
     role_code = LABEL_TO_ROLE.get(str(data.get("role") or ""))
     status_label = data.get("status")
