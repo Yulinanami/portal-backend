@@ -193,6 +193,22 @@
 - **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed；真实上游直连返回 104 条记录（research 4 + data 100，`summary.results=53`），字段与时间格式正确；容器重建后线上 `/personal/records?scope=platform` total=104、`/personal/home` records=104，无工号返回 `missing_employee_no`，日志无异常。
 - **遗留与下一步**：单源 `limit=100` 为上游批量上限，超过部分未续页；`data` 任务中未收录的 `type`（如 `clean`）仍显示原始英文，与旧后端行为一致。
 
+### `2026-11-27` — Step 15：按平台拆分科研/数据集成，修复资源生命周期与契约一致性
+- **结构调整**：`integrations/research_data/` 拆分并删除，改为 `integrations/research/`（科研助手）与 `integrations/datahub/`（数据加工）两个独立包，各自拥有 `service.py` 与 `router.py`；公共能力下沉 `integrations/base.py`（`fetch_integration_json`、`fetch_integration_pages`、`scope_query`、`needs_employee_no`、`format_upstream_minute`、`IntegrationUnavailableError`）；个人办理记录的跨平台聚合上移到 `modules/personal/service.py`，由模块组合集成层，集成层之间不再互相引用。
+- **完成项**：
+  - `main.py` 分别挂载 `research_router` 与 `data_router`，路由路径与响应结构不变。
+  - 列表完整性：`data/catalog` 与个人办理记录改为按上游 `next_cursor` 续页（含页数上限与 `truncated` 标记），`catalog.total` 由 20 提升为真实 60、个人记录由 104 提升为 204。
+  - 契约一致性：`frontend-bootstrap` 的 `identity.id` 强制等于 `session.person.id`。
+  - 资源生命周期：新增 `DELETE /api/v1/admin/news/assets/{asset_id}`，被文章封面引用返回 `409`，删除时同步清理 Volume 文件并写审计。
+  - `Dockerfile` 移除 `COPY ... README.md*` 的通配符依赖。
+  - 文档同步：`docs/01` 目录树与运行时版本（3.12-slim）、`docs/03` 执行链路与限流范围、新闻素材删除、科研/数据范围参数与分页说明。
+- **刻意不做**（避免把旧工程问题带进新后端）：
+  1. 不补 `/demo-assets/*` 兼容路由——该路径只服务旧静态壳，Vue 产物已统一走 `/frontend-assets/*`，`tests/http/02-…/05-页面资源.http` 中对应条目视为过时。
+  2. 不内置 `model-api` 假文档——文档库为空属数据缺口，应由管理员在后台创建或从真实老库迁移，不用伪造内容充数。
+  3. 不关闭 AIStation TLS 校验——自签证书问题通过 `AISTATION_CA_FILE` 配置解决，不降安全基线。
+- **验证结果**：`ruff` 通过；`mypy` 通过（67 source files）；`pytest -q` 24 passed；容器重建后 `research`/`data` 平台范围均 `ready`（文献 8/编译 4、日统计 7/动态 50），`catalog.total=60`、个人记录 `204`、`identity.id` 与 `person.id` 一致；素材删除接口 `409→200→404` 三种路径实测正确。
+- **遗留与下一步**：请求体仍是 `dict[str, Any]` 直传，缺 Pydantic 模型（下一批按模块补，需同步对齐错误码）；AIStation 需运维提供 CA 文件；文档库与个人素材的既有测试数据待清理。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

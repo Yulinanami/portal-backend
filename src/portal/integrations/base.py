@@ -351,3 +351,147 @@ class ScopedUpstreamCache:
         except RedisError:
             # Redis 不可用时降级为直接回源，不阻塞业务。
             return await _fetch_and_store()
+
+
+class IntegrationUnavailableError(RuntimeError):
+    """上游集成接口未配置或调用失败（由调用方决定降级语义）。"""
+
+
+async def fetch_integration_json(
+    *,
+    system: str,
+    base_url: str,
+    token: str,
+    path: str,
+    params: dict[str, Any] | None,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool = False,
+) -> dict[str, Any]:
+    """以 Bearer 令牌读取上游 `/integration/v1/*` JSON；失败统一抛集成不可用错误。"""
+    cleaned_token = token.strip()
+    if not base_url.strip() or not cleaned_token:
+        raise IntegrationUnavailableError("集成令牌未配置。")
+    cleaned_base = validate_base_url(base_url, system=system)
+    cache = ScopedUpstreamCache(redis_helper, settings)
+
+    async def _do_fetch() -> dict[str, Any]:
+        try:
+            resp = await async_http_request(
+                method="GET",
+                url=f"{cleaned_base}{path}",
+                headers={
+                    "Authorization": f"Bearer {cleaned_token}",
+                    "Accept": "application/json",
+                },
+                params={k: v for k, v in (params or {}).items() if v not in (None, "")},
+                timeout_seconds=8.0,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"连接失败：{exc}") from exc
+        if resp.status_code >= 400:
+            raise HTTPException(
+                502 if resp.status_code >= 500 else resp.status_code,
+                f"HTTP {resp.status_code}: {resp.text[:200]}",
+            )
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise HTTPException(502, "返回内容不是合法 JSON。") from exc
+        if not isinstance(data, dict):
+            raise HTTPException(502, "集成接口返回非 JSON 对象。")
+        return data
+
+    try:
+        res = await cache.get_or_fetch(
+            system=system,
+            scope="platform",
+            path=path,
+            params=params,
+            ttl_seconds=settings.integration_cache_seconds,
+            bypass_cache=bypass_cache,
+            fetcher=_do_fetch,
+        )
+        return dict(res)
+    except HTTPException as exc:
+        raise IntegrationUnavailableError(str(exc.detail)) from exc
+
+
+def scope_query(*, scope: str, employee_no: str | None) -> dict[str, str] | None:
+    """按范围生成上游查询参数：平台范围传 `scope=platform`，本人范围传 `user=院工号`。"""
+    if scope == "platform":
+        return {"scope": "platform"}
+    code = (employee_no or "").strip()
+    return {"user": code} if code else None
+
+
+def needs_employee_no(*, scope: str, employee_no: str | None) -> bool:
+    """本人范围缺少工号时为 True，调用方应返回 `missing_employee_no` 而非冒充上游故障。"""
+    return scope != "platform" and not (employee_no or "").strip()
+
+
+def format_upstream_minute(value: Any) -> str:
+    """把上游 ISO 时间（可能带 +08:00 或 Z）归一为 `YYYY-MM-DD HH:MM`。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ")
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(CST)
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
+async def fetch_integration_pages(
+    *,
+    system: str,
+    base_url: str,
+    token: str,
+    path: str,
+    params: dict[str, Any] | None,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool = False,
+    page_size: int = 100,
+    max_pages: int = 5,
+) -> dict[str, Any]:
+    """按上游 `next_cursor` 续页拉取列表，返回合并后的 `items` 与上游 `total`。
+
+    `max_pages` 为防御性上限，避免异常游标导致无限翻页；命中上限时 `truncated` 为 True。
+    """
+    collected: list[dict[str, Any]] = []
+    cursor: str | None = None
+    upstream_total: int | None = None
+    truncated = False
+    for index in range(max_pages):
+        query = {**(params or {}), "limit": page_size}
+        if cursor:
+            query["cursor"] = cursor
+        page = await fetch_integration_json(
+            system=system,
+            base_url=base_url,
+            token=token,
+            path=path,
+            params=query,
+            settings=settings,
+            redis_helper=redis_helper,
+            bypass_cache=bypass_cache,
+        )
+        batch = [row for row in (page.get("items") or []) if isinstance(row, dict)]
+        collected.extend(batch)
+        if isinstance(page.get("total"), int):
+            upstream_total = page["total"]
+        next_cursor = page.get("next_cursor")
+        if not batch or not next_cursor:
+            break
+        cursor = str(next_cursor)
+        if index == max_pages - 1:
+            truncated = True
+
+    return {
+        "items": collected,
+        "total": upstream_total if upstream_total is not None else len(collected),
+        "truncated": truncated,
+    }

@@ -908,3 +908,55 @@ async def load_asset_file(
     if target is None:
         return None
     return target, asset.mime, asset.sha256
+
+
+def _remove_asset_file(assets_dir: Path, rel_path: str) -> None:
+    target = _resolve_existing_asset(assets_dir, rel_path)
+    if target is not None:
+        target.unlink(missing_ok=True)
+
+
+async def delete_asset(
+    session: AsyncSession,
+    *,
+    actor: User,
+    asset_id: int,
+    assets_dir: Path,
+    request_id: str,
+    client_ip: str,
+) -> dict[str, Any]:
+    """删除未被文章引用的图片素材，并同步清理 Volume 文件。"""
+    asset = await session.get(NewsAsset, asset_id)
+    if asset is None:
+        raise HTTPException(404, "图片不存在。")
+    used = int(
+        (
+            await session.scalar(
+                select(func.count(NewsArticle.id)).where(
+                    NewsArticle.cover_asset_id == asset_id
+                )
+            )
+        )
+        or 0
+    )
+    if used:
+        raise HTTPException(409, f"该图片正被 {used} 条新闻作为封面使用，请先更换封面。")
+
+    rel_path = asset.storage_rel_path
+    mime = asset.mime
+    await session.delete(asset)
+    await write_audit_log(
+        session,
+        actor_user_id=actor.id,
+        actor_name=actor.name,
+        action="news.asset.delete",
+        object_type="news_asset",
+        object_id=asset_id,
+        result="success",
+        request_id=request_id,
+        ip=client_ip,
+        detail={"mime": mime, "path": rel_path},
+    )
+    await session.commit()
+    await asyncio.to_thread(_remove_asset_file, assets_dir, rel_path)
+    return {"id": int(asset_id), "deleted": True}

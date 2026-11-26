@@ -40,6 +40,8 @@ async def build_bootstrap_payload(
         dept_name = dept or ""
 
     identity = serialize_whoami(auth.user, department_name=dept_name)
+    # 契约要求 bootstrap 的 identity.id 与 /api/v1/session 的 person.id 完全一致。
+    identity["id"] = str(auth.person["id"])
     _, platform_cards = await build_config_and_platforms(session, settings, redis_helper)
     endpoints = await resolve_runtime_endpoints(session, settings)
 

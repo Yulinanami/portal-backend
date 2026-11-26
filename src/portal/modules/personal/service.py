@@ -16,6 +16,9 @@ from portal.core.db import format_cst_date, utcnow_naive
 from portal.core.pagination import parse_page_args
 from portal.core.redis import RedisHelper
 from portal.db.models import AuditLog, Notification, User
+from portal.integrations.base import IntegrationUnavailableError, needs_employee_no
+from portal.integrations.datahub.service import fetch_tasks as data_tasks
+from portal.integrations.research.service import fetch_tasks as research_tasks
 
 # Step 5 注册的实时上游概览回调类型（解耦个人中心与外部适配层循环依赖）。
 OverviewFetcher = Callable[..., Awaitable[dict[str, Any]]]
@@ -279,6 +282,67 @@ async def query_operation_logs(
         "page": page,
         "page_size": page_size,
         "total": total,
+    }
+
+
+async def fetch_personal_records(
+    *,
+    session: AsyncSession,
+    user: User | None,
+    scope: str,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool = False,
+) -> dict[str, Any]:
+    """组合科研与数据两端的任务记录（协议细节由各集成包负责）。"""
+    employee_no = user.employee_no if user is not None else None
+    if needs_employee_no(scope=scope, employee_no=employee_no):
+        return {
+            "items": [],
+            "summary": {"records": 0, "results": 0},
+            "state": "missing_employee_no",
+            "scope": scope or "self",
+            "message": "当前账号未绑定院工号，无法读取本人范围的办理记录。",
+        }
+
+    owner = str(user.id) if user is not None else ""
+    sources = (
+        (bool(settings.research_token.strip()), research_tasks),
+        (bool(settings.datahub_token.strip()), data_tasks),
+    )
+    items: list[dict[str, Any]] = []
+    errors: list[str] = []
+    queried = 0
+    for configured, fetcher in sources:
+        if not configured:
+            continue
+        queried += 1
+        try:
+            items.extend(
+                await fetcher(
+                    session=session,
+                    user=user,
+                    scope=scope,
+                    settings=settings,
+                    redis_helper=redis_helper,
+                    owner_person_id=owner,
+                    bypass_cache=bypass_cache,
+                )
+            )
+        except IntegrationUnavailableError as exc:
+            errors.append(str(exc))
+
+    items.sort(key=lambda record: record["updated"], reverse=True)
+    state = "not_connected" if queried == 0 else ("partial" if errors else "ready")
+    return {
+        "items": items,
+        "summary": {
+            "records": len(items),
+            "results": sum(1 for record in items if record["result"]),
+        },
+        "state": state,
+        "scope": "platform" if scope == "platform" else "self",
+        "message": "；".join(errors),
     }
 
 

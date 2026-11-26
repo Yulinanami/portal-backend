@@ -18,11 +18,12 @@ from portal.core.redis import close_redis, init_redis
 from portal.core.responses import register_exception_handlers
 from portal.integrations.aistation.router import router as aistation_router
 from portal.integrations.base import close_http_client, init_http_client
+from portal.integrations.datahub.router import router as data_router
 from portal.integrations.dify.router import router as dify_router
 from portal.integrations.dify.service import fetch_agent_snapshot
 from portal.integrations.newapi.router import router as newapi_router
 from portal.integrations.newapi.service import fetch_model_overview
-from portal.integrations.research_data.router import router as research_data_router
+from portal.integrations.research.router import router as research_router
 from portal.modules.about.router import router as about_router
 from portal.modules.config.router import router as config_router
 from portal.modules.documents.router import router as documents_router
@@ -97,6 +98,7 @@ def create_app(
     app.include_router(newapi_router)
     app.include_router(aistation_router)
     app.include_router(dify_router)
-    app.include_router(research_data_router)
+    app.include_router(research_router)
+    app.include_router(data_router)
     app.include_router(web_router)
     return app

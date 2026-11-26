@@ -15,8 +15,8 @@ from portal.auth.session import (
 )
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
-from portal.integrations.research_data.service import fetch_personal_records
 from portal.modules.personal.service import (
+    fetch_personal_records,
     list_user_messages,
     list_user_messages_page,
     mark_messages_read,

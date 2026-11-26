@@ -21,6 +21,7 @@ from portal.core.security import parse_if_match
 from portal.modules.news.service import (
     change_article_status,
     delete_article,
+    delete_asset,
     delete_category,
     get_admin_article,
     get_public_article,
@@ -227,6 +228,25 @@ async def upload_news_asset(
         client_ip=auth.client_ip,
     )
     return ok_response(result)
+
+
+@router.delete("/api/v1/admin/news/assets/{asset_id}")
+async def remove_news_asset(
+    asset_id: int,
+    auth: CurrentWriteAdmin,
+    db: DBSession,
+    settings: AppSettings,
+) -> Response:
+    return ok_response(
+        await delete_asset(
+            db,
+            actor=auth.user,
+            asset_id=asset_id,
+            assets_dir=settings.news_assets_dir,
+            request_id=current_request_id(),
+            client_ip=auth.client_ip,
+        )
+    )
 
 
 @router.get("/api/v1/admin/news/{value}")
