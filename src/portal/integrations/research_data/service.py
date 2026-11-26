@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from portal.auth.sso_platforms import resolve_runtime_endpoints
 from portal.core.config import Settings
 from portal.core.constants import RESEARCH_CAPABILITIES
-from portal.core.db import cst_today_str
+from portal.core.db import CST, cst_today_str
 from portal.core.pagination import slice_page
 from portal.core.redis import RedisHelper
 from portal.db.models import User
@@ -54,6 +55,12 @@ EVENT_KINDS = {
     "dataset_update": "目录更新",
     "task_update": "加工动态",
 }
+TASK_KINDS = {
+    "parse": "文档解析",
+    "annotation": "数据标注",
+    "generation": "数据生成",
+}
+RECORD_DONE_STATES = {"succeeded", "completed", "success", "done", "finished"}
 
 
 class IntegrationUnavailableError(RuntimeError):
@@ -63,6 +70,20 @@ class IntegrationUnavailableError(RuntimeError):
 def _day(val: Any) -> str:
     text = str(val or "").strip()
     return text[:10] if len(text) >= 10 else ""
+
+
+def _cst_minute(val: Any) -> str:
+    """把上游 ISO 时间（含 +08:00）归一为 `YYYY-MM-DD HH:MM`。"""
+    text = str(val or "").strip()
+    if not text:
+        return ""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ")
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(CST)
+    return moment.strftime("%Y-%m-%d %H:%M")
 
 
 async def _fetch_integration_json(
@@ -552,3 +573,105 @@ async def fetch_data_catalog(
         )
     ]
     return slice_page(filtered, page=params.get("page", 1), page_size=params.get("page_size", 20))
+
+
+async def fetch_personal_records(
+    *,
+    session: AsyncSession,
+    user: User | None,
+    scope: str,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool = False,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """汇总科研/数据两端的任务记录，供个人中心与工作台共用。"""
+    if _missing_employee_no(scope=scope, user=user):
+        return {
+            "items": [],
+            "summary": {"records": 0, "results": 0},
+            "state": "missing_employee_no",
+            "scope": scope or "self",
+            "message": "当前账号未绑定院工号，无法读取本人范围的办理记录。",
+        }
+
+    endpoints = await resolve_runtime_endpoints(session, settings)
+    scope_params = _integration_scope_params(scope=scope, user=user) or {}
+    params = {**scope_params, "limit": limit}
+    owner = str(user.id) if user is not None else ""
+    targets = (
+        (
+            "assistant",
+            endpoints.get("research") or settings.research_base,
+            settings.research_token.strip(),
+            "/integration/v1/research/tasks",
+            CAPABILITY_NAMES,
+            "capability",
+        ),
+        (
+            "data",
+            endpoints.get("data") or settings.effective_datahub_base,
+            settings.datahub_token.strip(),
+            "/integration/v1/data/tasks",
+            TASK_KINDS,
+            "type",
+        ),
+    )
+
+    items: list[dict[str, Any]] = []
+    errors: list[str] = []
+    queried = 0
+    for kind, base, token, path, label_map, code_field in targets:
+        if not token:
+            continue
+        queried += 1
+        try:
+            res = await _fetch_integration_json(
+                kind=kind,
+                base_url=base,
+                token=token,
+                path=path,
+                params=dict(params),
+                settings=settings,
+                redis_helper=redis_helper,
+                bypass_cache=bypass_cache,
+            )
+        except IntegrationUnavailableError as exc:
+            errors.append(str(exc))
+            continue
+        platform = "assistant" if kind == "assistant" else "data"
+        for row in res.get("items") or []:
+            if not isinstance(row, dict):
+                continue
+            task_id = str(row.get("task_id") or "").strip()
+            if not task_id:
+                continue
+            code = str(row.get(code_field) or "")
+            completed = row.get("first_succeeded_at") or row.get("first_completed_at")
+            done = bool(completed) or str(row.get("status") or "") in RECORD_DONE_STATES
+            items.append(
+                {
+                    "id": task_id,
+                    "name": row.get("title") or "",
+                    "platform": platform,
+                    "kind": label_map.get(code, code or "其他"),
+                    "state": "已完成" if done else "待处理",
+                    "updated": _cst_minute(row.get("updated_at") or completed),
+                    "result": bool(row.get("has_result")),
+                    "units": int(row.get("processed_items") or 0),
+                    "owner": owner,
+                }
+            )
+
+    items.sort(key=lambda it: it["updated"], reverse=True)
+    state = "not_connected" if queried == 0 else ("partial" if errors else "ready")
+    return {
+        "items": items,
+        "summary": {
+            "records": len(items),
+            "results": sum(1 for it in items if it["result"]),
+        },
+        "state": state,
+        "scope": "platform" if scope == "platform" else "self",
+        "message": "；".join(errors),
+    }

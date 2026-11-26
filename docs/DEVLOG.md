@@ -183,6 +183,16 @@
 - **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed；真实上游直连验证——`research` 平台范围返回 `literature=8/compiled=4`、`data` 平台范围 `daily=7/events=50`、`catalog` 20 条；无工号返回 `missing_employee_no`；容器重建后线上接口 `dashboard/research`、`data/statistics`、`data/catalog` 均为 `ready` 真实数据。
 - **遗留与下一步**：`data/catalog` 的 `total` 仍为上游首批条数（未透传分页）；下一批实现 `personal/records`，其本人范围依赖真实院工号，验证需一个可用的 SSO 账号。
 
+### `2026-11-27` — Step 14：个人办理记录接入科研/数据上游任务
+- **背景**：`/api/v1/personal/records` 此前恒返回空数组，`/personal/home` 的 `records` 也是硬编码空列表；旧后端从本地 `records` 表读取，新库按设计不保留该表，需改由上游任务接口供给。
+- **完成项**：
+  - `integrations/research_data/service.py`：新增 `fetch_personal_records`，并行读取 `/integration/v1/research/tasks` 与 `/integration/v1/data/tasks`，按 `task_id/title/capability|type/status/first_succeeded_at/updated_at/has_result/processed_items` 映射为旧契约记录结构（`id/name/platform/kind/state/updated/result/units/owner`），合并后按更新时间倒序；单源失败记为 `partial`，双源均未配置为 `not_connected`；无工号返回 `missing_employee_no`。
+  - 新增 `_cst_minute` 统一上游 ISO 时间为 `YYYY-MM-DD HH:MM`，`TASK_KINDS` 补充 `parse/annotation/generation` 中文标签。
+  - `modules/personal/router.py`：`/api/v1/personal/records` 返回真实记录并支持 `page/page_size/scope`，`summary` 按全量统计；`/personal/home` 的 `records` 与 `summary` 改为真实数据，新增 `state` 字段。
+- **配置/迁移/接口变更**：无表结构与环境变量变更；`/personal/records` 响应新增 `state`/`scope`/`message` 三个附加字段，`/personal/home` 新增 `state`，均为增量、不破坏既有字段。
+- **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed；真实上游直连返回 104 条记录（research 4 + data 100，`summary.results=53`），字段与时间格式正确；容器重建后线上 `/personal/records?scope=platform` total=104、`/personal/home` records=104，无工号返回 `missing_employee_no`，日志无异常。
+- **遗留与下一步**：单源 `limit=100` 为上游批量上限，超过部分未续页；`data` 任务中未收录的 `type`（如 `clean`）仍显示原始英文，与旧后端行为一致。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

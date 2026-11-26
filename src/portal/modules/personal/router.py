@@ -15,6 +15,7 @@ from portal.auth.session import (
 )
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
+from portal.integrations.research_data.service import fetch_personal_records
 from portal.modules.personal.service import (
     list_user_messages,
     list_user_messages_page,
@@ -28,30 +29,66 @@ router = APIRouter()
 
 @router.get("/api/v1/personal/records")
 async def personal_records(
-    _auth: CurrentUser,
+    request: Request,
+    auth: CurrentUser,
+    db: DBSession,
+    settings: AppSettings,
+    redis_helper: CacheRedis,
     page: int = 1,
     page_size: int = 20,
+    scope: str = "",
 ) -> Response:
-    paged = slice_page([], page=page, page_size=page_size)
-    return ok_response({**paged, "summary": {"records": 0, "results": 0}})
+    data = await fetch_personal_records(
+        session=db,
+        user=auth.user,
+        scope=scope.strip(),
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+    )
+    paged = slice_page(data["items"], page=page, page_size=page_size)
+    return ok_response(
+        {
+            **paged,
+            "summary": data["summary"],
+            "state": data["state"],
+            "scope": data["scope"],
+            "message": data["message"],
+        }
+    )
 
 
 @router.get("/api/v1/personal/home")
-async def personal_home(auth: CurrentUser, db: DBSession) -> Response:
+async def personal_home(
+    request: Request,
+    auth: CurrentUser,
+    db: DBSession,
+    settings: AppSettings,
+    redis_helper: CacheRedis,
+    scope: str = "",
+) -> Response:
     msgs = await list_user_messages(
         db,
         user_id=auth.user.id,
         owner_person_id=str(auth.person["id"]),
     )
+    records = await fetch_personal_records(
+        session=db,
+        user=auth.user,
+        scope=scope.strip(),
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+    )
     return ok_response(
         {
-            "records": [],
+            "records": records["items"],
             "messages": msgs,
             "summary": {
-                "records": 0,
-                "results": 0,
+                **records["summary"],
                 "unread": sum(1 for m in msgs if not m["read"]),
             },
+            "state": records["state"],
         }
     )
 
