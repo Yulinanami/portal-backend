@@ -235,6 +235,11 @@
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；真实 MySQL 验证关键字 `管理` 命中、`%`/`_` 仍被转义（0 结果）；线上验证 `pinned:""`→0、`pinned:"true"`→1，栏目只传 `is_visible` 时名称保留、`sort_order:"3"` 正确转 3；测试文章与栏目排序已复原。
 - **复核后确认保留手写**（无合适库或库只覆盖一半）：统一响应封套与 `ETag`/`If-Match` 语义、`Origin`/`Referer` 白名单、院网私有 SSO 与老库 ETL、`gmssl` 薄封装。
 
+### `2026-11-27` — Step 19：清理 schema 里的空转封装
+- **完成项**：`modules/news/schemas.py` 删除 `_empty_to` 与 `_blank_to_none`（后者只是 `_empty_to(value, None)` 的一层空转），改用 Pydantic 自带的 `BeforeValidator` 声明为 `BlankNone` / `BlankFalse` 两个类型别名，直接内联在字段注解上；文件由 78 行降到 54 行。
+- **配置/迁移/接口变更**：无。空串归一语义不变：`pinned:""`→0、`pinned:"true"`→1、`cover_asset_id:""`→null、`sort_order:""`→null。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后实测上述四种归一与原文一致，测试文章已清空（`news_articles=0`）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
