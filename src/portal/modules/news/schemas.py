@@ -7,17 +7,11 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, field_validator
 
 
-def _as_flag(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return bool(value)
-    text = str(value or "").strip().lower()
-    if text in ("", "0", "false", "no", "off"):
-        return False
-    if text in ("1", "true", "yes", "on"):
-        return True
-    raise ValueError("布尔参数取值不正确")
+def _empty_to(value: Any, fallback: Any) -> Any:
+    """前端表单常把未选中的开关提交为空串，Pydantic 不接受，这里统一归一。"""
+    if isinstance(value, str) and not value.strip():
+        return fallback
+    return value
 
 
 class NewsArticleIn(BaseModel):
@@ -37,16 +31,12 @@ class NewsArticleIn(BaseModel):
     @field_validator("cover_asset_id", mode="before")
     @classmethod
     def _normalize_cover(cls, value: Any) -> Any:
-        if value in (None, "", 0, "0"):
-            return None
-        if isinstance(value, str) and value.isdigit():
-            return int(value)
-        return value
+        return _empty_to(None if value == 0 else value, None)
 
     @field_validator("pinned", mode="before")
     @classmethod
     def _normalize_pinned(cls, value: Any) -> Any:
-        return _as_flag(value)
+        return _empty_to(value, False)
 
     @field_validator("summary", "status", "title", "category_code", mode="before")
     @classmethod
@@ -64,21 +54,10 @@ class NewsCategoryIn(BaseModel):
     sort_order: int | None = None
     is_visible: bool | None = None
 
-    @field_validator("sort_order", mode="before")
+    @field_validator("sort_order", "is_visible", mode="before")
     @classmethod
-    def _normalize_sort(cls, value: Any) -> Any:
-        if value in (None, ""):
-            return None
-        if isinstance(value, str) and value.isdigit():
-            return int(value)
-        return value
-
-    @field_validator("is_visible", mode="before")
-    @classmethod
-    def _normalize_visible(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        return _as_flag(value)
+    def _blank_to_none(cls, value: Any) -> Any:
+        return _empty_to(value, None)
 
 
 class NewsAssetIn(BaseModel):

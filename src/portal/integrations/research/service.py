@@ -19,7 +19,10 @@ from portal.integrations.base import (
     fetch_integration_pages,
     format_upstream_minute,
     needs_employee_no,
+    scope_label,
     scope_query,
+    task_state,
+    upstream_day,
 )
 
 SYSTEM = "assistant"
@@ -40,18 +43,6 @@ SOURCE_LABELS = {
     "configured_source": "配置源",
     "unclassified": "未分类",
 }
-TASK_DONE_STATES = {"succeeded", "completed", "success", "done", "finished"}
-
-
-def _day(value: Any) -> str:
-    text = str(value or "").strip()
-    return text[:10] if len(text) >= 10 else ""
-
-
-def _scope_meta(scope: str) -> str:
-    return "platform" if scope == "platform" else "authorized"
-
-
 def _empty_payload(
     message: str,
     *,
@@ -194,9 +185,9 @@ async def fetch_overview(
                 "name": row.get("title") or "",
                 "source": row.get("source_label")
                 or SOURCE_LABELS.get(str(row.get("source_channel") or ""), ""),
-                "created": _day(row.get("imported_at")),
-                "compiled": _day(row.get("first_compiled_at")) or None,
-                "updated": _day(row.get("updated_at")),
+                "created": upstream_day(row.get("imported_at")),
+                "compiled": upstream_day(row.get("first_compiled_at")) or None,
+                "updated": upstream_day(row.get("updated_at")),
                 "state": "已编译" if row.get("compile_status") == "compiled" else "待处理",
             }
         )
@@ -206,7 +197,7 @@ async def fetch_overview(
         for key, value in (stats.get("source_distribution") or {}).items()
     }
     overview = stats.get("overview") or {}
-    as_of = _day((stats.get("meta") or {}).get("as_of")) or cst_today_str()
+    as_of = upstream_day((stats.get("meta") or {}).get("as_of")) or cst_today_str()
     return {
         "overview": {
             "literature": int(overview.get("literature") or 0),
@@ -233,7 +224,7 @@ async def fetch_overview(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": _scope_meta(scope),
+            "scope": scope_label(scope),
             "state": "ready",
             "sources": ["research"],
             "missing_fields": [],
@@ -284,14 +275,13 @@ async def fetch_tasks(
             continue
         capability = str(row.get("capability") or "")
         completed = row.get("first_succeeded_at") or row.get("first_completed_at")
-        done = bool(completed) or str(row.get("status") or "") in TASK_DONE_STATES
         records.append(
             {
                 "id": task_id,
                 "name": row.get("title") or "",
                 "platform": "assistant",
                 "kind": CAPABILITY_NAMES.get(capability, capability or "其他"),
-                "state": "已完成" if done else "待处理",
+                "state": task_state(completed_at=completed, status=str(row.get("status") or "")),
                 "updated": format_upstream_minute(row.get("updated_at") or completed),
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),

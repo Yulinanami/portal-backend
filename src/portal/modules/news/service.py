@@ -398,27 +398,15 @@ def _clean_article_payload(data: dict[str, Any]) -> dict[str, Any]:
     if status not in STATUSES:
         raise HTTPException(400, "状态不正确。")
 
-    pinned_raw = data.get("pinned")
-    if isinstance(pinned_raw, str):
-        if pinned_raw not in ("0", "1", "true", "false", ""):
-            raise HTTPException(400, "置顶参数不正确。")
-        pinned = 1 if pinned_raw in ("1", "true") else 0
-    elif pinned_raw in (None, True, False, 0, 1):
-        pinned = 1 if pinned_raw else 0
-    else:
-        raise HTTPException(400, "置顶参数不正确。")
+    # `pinned` 的字符串归一已由 NewsArticleIn 完成，这里只落库。
+    pinned = 1 if data.get("pinned") else 0
 
     published_utc = parse_cst_time(data.get("published_at"))
     if published_utc is not None:
         if not (MIN_PUBLISHED <= published_utc <= beijing_now() + timedelta(days=3650)):
             raise HTTPException(400, "发布时间格式或范围不正确。")
 
-    cover_raw = data.get("cover_asset_id")
-    if isinstance(cover_raw, str) and cover_raw.isdigit():
-        cover_raw = int(cover_raw)
-    if cover_raw not in (None, "", 0) and not isinstance(cover_raw, int):
-        raise HTTPException(400, "封面图片不存在。")
-    cover_id = int(cover_raw) if cover_raw else None
+    cover_id = int(data["cover_asset_id"]) if data.get("cover_asset_id") else None
 
     return {
         "title": title,
@@ -654,19 +642,17 @@ async def save_category(
     if not (1 <= len(name) <= 20):
         raise HTTPException(400, "栏目名称需为 1–20 字。")
 
-    sort_raw = data.get("sort_order", current.sort_order if current else 0)
-    sort_raw = 0 if sort_raw in (None, "") else sort_raw
-    if not (isinstance(sort_raw, int) or str(sort_raw).isdigit()):
-        raise HTTPException(400, "排序需为 0–999。")
-    sort_order = int(sort_raw)
+    if "sort_order" in data:
+        sort_order = int(data["sort_order"] or 0)
+    else:
+        sort_order = current.sort_order if current else 0
     if not (0 <= sort_order <= 999):
         raise HTTPException(400, "排序需为 0–999。")
 
-    vis_raw = data.get("is_visible", current.is_visible if current else 1)
-    if isinstance(vis_raw, str):
-        is_visible = 0 if vis_raw in ("0", "false", "") else 1
+    if "is_visible" in data:
+        is_visible = 1 if data["is_visible"] else 0
     else:
-        is_visible = 1 if vis_raw else 0
+        is_visible = current.is_visible if current else 1
 
     if current is not None and current.is_visible == 1 and is_visible == 0:
         # 与删除可见栏目共用行锁保护最后一个可见栏目（修复 F21）。

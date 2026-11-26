@@ -52,12 +52,11 @@ async def list_people(
     conds: list[Any] = []
     keyword = q.strip()
     if keyword:
-        like = _like_pattern(keyword)
         conds.append(
             or_(
-                User.name.ilike(like, escape="\\"),
-                User.employee_no.ilike(like, escape="\\"),
-                User.email.ilike(like, escape="\\"),
+                User.name.icontains(keyword, autoescape=True),
+                User.employee_no.icontains(keyword, autoescape=True),
+                User.email.icontains(keyword, autoescape=True),
             )
         )
     if department:
@@ -120,11 +119,6 @@ async def list_people(
         for user, dept_name, group_name in rows
     ]
     return {"items": items, "page": p, "page_size": s, "total": total}
-
-
-def _like_pattern(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 async def _ensure_organization(

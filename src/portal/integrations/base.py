@@ -430,6 +430,27 @@ def needs_employee_no(*, scope: str, employee_no: str | None) -> bool:
     return scope != "platform" and not (employee_no or "").strip()
 
 
+def scope_label(scope: str) -> str:
+    """把请求范围映射为响应 `_meta.scope` 的取值。"""
+    return "platform" if scope == "platform" else "authorized"
+
+
+def upstream_day(value: Any) -> str:
+    """取上游时间戳的日期部分（`YYYY-MM-DD`），无效输入返回空串。"""
+    text = str(value or "").strip()
+    return text[:10] if len(text) >= 10 else ""
+
+
+TASK_DONE_STATES = frozenset({"succeeded", "completed", "success", "done", "finished"})
+
+
+def task_state(*, completed_at: Any, status: str) -> str:
+    """上游任务状态归一为门户展示态：有完成时间或终态状态视为已完成。"""
+    if completed_at or status in TASK_DONE_STATES:
+        return "已完成"
+    return "待处理"
+
+
 def format_upstream_minute(value: Any) -> str:
     """把上游 ISO 时间（可能带 +08:00 或 Z）归一为 `YYYY-MM-DD HH:MM`。"""
     text = str(value or "").strip()

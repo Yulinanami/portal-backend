@@ -20,7 +20,10 @@ from portal.integrations.base import (
     fetch_integration_pages,
     format_upstream_minute,
     needs_employee_no,
+    scope_label,
     scope_query,
+    task_state,
+    upstream_day,
 )
 
 SYSTEM = "data"
@@ -48,18 +51,6 @@ TASK_KINDS = {
     "generation": "数据生成",
     "clean": "数据清洗",
 }
-TASK_DONE_STATES = {"succeeded", "completed", "success", "done", "finished"}
-
-
-def _day(value: Any) -> str:
-    text = str(value or "").strip()
-    return text[:10] if len(text) >= 10 else ""
-
-
-def _scope_meta(scope: str) -> str:
-    return "platform" if scope == "platform" else "authorized"
-
-
 def _empty_statistics_payload(
     message: str,
     *,
@@ -169,7 +160,7 @@ async def fetch_statistics(
 
     events = [
         {
-            "date": _day(row.get("occurred_at")),
+            "date": upstream_day(row.get("occurred_at")),
             "kind": EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "加工动态")),
             "text": row.get("title") or "",
             "detail": row.get("summary") or "",
@@ -179,7 +170,7 @@ async def fetch_statistics(
     ]
 
     meta = stats_res.get("meta") or {}
-    as_of = _day(meta.get("as_of")) or cst_now_iso()[:10]
+    as_of = upstream_day(meta.get("as_of")) or cst_now_iso()[:10]
     return {
         "current": daily[-1] if daily else None,
         "daily": daily,
@@ -198,7 +189,7 @@ async def fetch_statistics(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": _scope_meta(scope),
+            "scope": scope_label(scope),
             "state": "ready",
             "sources": ["datahub"],
             "missing_fields": [],
@@ -271,7 +262,7 @@ async def fetch_catalog(
                 "rows": int(row.get("record_count") or 0),
                 "standard": bool(row.get("standardized")),
                 "version": row.get("version") or "—",
-                "updated": _day(row.get("updated_at")),
+                "updated": upstream_day(row.get("updated_at")),
                 "source": "数据知识加工平台",
                 "access": ACCESS_LABELS.get(mode, "需源平台授权"),
                 "status": row.get("status") or "",
@@ -337,14 +328,13 @@ async def fetch_tasks(
             continue
         task_type = str(row.get("type") or "")
         completed = row.get("first_succeeded_at") or row.get("first_completed_at")
-        done = bool(completed) or str(row.get("status") or "") in TASK_DONE_STATES
         records.append(
             {
                 "id": task_id,
                 "name": row.get("title") or "",
                 "platform": "data",
                 "kind": TASK_KINDS.get(task_type, task_type or "其他"),
-                "state": "已完成" if done else "待处理",
+                "state": task_state(completed_at=completed, status=str(row.get("status") or "")),
                 "updated": format_upstream_minute(row.get("updated_at") or completed),
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),

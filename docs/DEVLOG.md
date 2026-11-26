@@ -224,6 +224,17 @@
 - **配置/迁移/接口变更**：无。
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后非法邮箱返回 `422`，登录限流与防爆破行为不变。
 
+### `2026-11-27` — Step 18：自审「重复造轮子」并收敛重复实现
+- **背景**：按「能用现成封装就用」逐行复核本会话改动，发现 4 处手写实现属于重复劳动或与库能力重叠。
+- **完成项**：
+  1. `modules/users/service.py`：删除手写 `_like_pattern`（转义 `%`/`_`/`\`）与 `.ilike(..., escape="\\")`，改用 SQLAlchemy 自带 `Column.icontains(keyword, autoescape=True)`（内部即 `lower(col) LIKE ... ESCAPE`）。
+  2. `integrations/research/` 与 `integrations/datahub/` 各自重复定义的 `_day`、`_scope_meta`、`TASK_DONE_STATES` 与「已完成/待处理」判定，上收 `integrations/base.py` 为 `upstream_day`、`scope_label`、`TASK_DONE_STATES`、`task_state`。
+  3. `modules/news/schemas.py`：删除手写布尔真值表 `_as_flag`，布尔与整数字符串转换交还 Pydantic 宽松模式，仅保留「前端空串」这一种归一。
+  4. `modules/news/service.py`：删除与模型重复的 `pinned`/`cover_asset_id`/`sort_order`/`is_visible` 手写类型解析（模型已保证类型），栏目局部更新仍用 `exclude_unset` 判断「未传」。
+- **配置/迁移/接口变更**：无。非法布尔/数字字符串现在统一走 Pydantic 的 `422`，不再由 service 抛 `400`。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；真实 MySQL 验证关键字 `管理` 命中、`%`/`_` 仍被转义（0 结果）；线上验证 `pinned:""`→0、`pinned:"true"`→1，栏目只传 `is_visible` 时名称保留、`sort_order:"3"` 正确转 3；测试文章与栏目排序已复原。
+- **复核后确认保留手写**（无合适库或库只覆盖一半）：统一响应封套与 `ETag`/`If-Match` 语义、`Origin`/`Referer` 白名单、院网私有 SSO 与老库 ETL、`gmssl` 薄封装。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
