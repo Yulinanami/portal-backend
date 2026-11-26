@@ -240,6 +240,15 @@
 - **配置/迁移/接口变更**：无。空串归一语义不变：`pinned:""`→0、`pinned:"true"`→1、`cover_asset_id:""`→null、`sort_order:""`→null。
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后实测上述四种归一与原文一致，测试文章已清空（`news_articles=0`）。
 
+### `2026-11-27` — Step 20：消除新增的重复实现，并把反模式写进项目规则
+- **背景**：按 AST 扫描全仓（空转封装 / 重复函数 / 手写真值表 / 手写 LIKE 转义）复核本会话产出，发现拆分集成时把 `_requested_days` 复制成了三份。
+- **完成项**：
+  - `integrations/base.py` 新增 `requested_days`，`newapi` / `research` / `datahub` 三个路由删除本地副本改为共用。
+  - `integrations/newapi/service.py` 删除只做转发的闭包 `_cnt`，三处调用直接展开为 `_sec_data(key).get("total")`。
+  - `AGENTS.md` §5 重写为「库优先与反模式红线」：新增「不要拆掉现成封装」「禁止空转封装」「禁止手写库已有转换」「禁止重复实现工具函数」「禁止重复校验」五条，并附交付前五问自查清单；把本次踩过的 `_blank_to_none`、`_as_flag`、`limits` 返工都作为反例写入口径。
+- **复核后判定保留**（非反模式）：`newapi` 的 `site`/`calls` 与 `main.py` 的 `refresh` 各有一处成员判断，值来自 `dict`/`QueryParams` 而非模型，抽 helper 反而增加间接层，故保留并在此记录。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；容器重建后 `days=15` 在三个看板接口仍返回 `400`，`days=30` 与 `/dashboard/model` 正常。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

@@ -12,6 +12,7 @@ from portal.auth.session import (
     DBSession,
 )
 from portal.core.responses import current_request_id, ok_response
+from portal.integrations.base import requested_days
 from portal.integrations.newapi.schemas import CredentialIn, ModelKeyIn
 from portal.integrations.newapi.service import (
     clear_personal_credential,
@@ -29,11 +30,6 @@ from portal.integrations.newapi.service import (
 
 router = APIRouter()
 
-
-def _requested_days(days: int = 30) -> int:
-    if days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-    return days
 
 
 @router.get("/api/v1/model/credential")
@@ -102,7 +98,7 @@ async def model_overview(
     res = await fetch_model_overview(
         session=db,
         user=auth.user,
-        days=_requested_days(days),
+        days=requested_days(days),
         params=dict(request.query_params),
         settings=settings,
         redis_helper=redis_helper,
@@ -248,7 +244,7 @@ async def model_dashboard(
     res = await fetch_model_dashboard(
         session=db,
         user=auth.user,
-        days=_requested_days(days),
+        days=requested_days(days),
         params=dict(request.query_params),
         settings=settings,
         redis_helper=redis_helper,

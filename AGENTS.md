@@ -50,9 +50,21 @@
 
 ---
 
-## 5. 库优先与选型红线
+## 5. 库优先与反模式红线
 
-1. **能用成熟库就不手写**：HTTP 传输、OIDC、缓存、限流、文件格式识别、CSV/Markdown 解析等通用能力一律优先选成熟库，不在业务层重写协议细节。已落地示例：`filetype`（图片真实格式）、`defusedcsv`（CSV 公式注入）、`markdown-it-py`（Markdown 摘要）、`redis.asyncio.lock.Lock`（分布式锁）、进程级共享 `httpx.AsyncClient`（连接池）。
-2. **禁止依赖库私有属性或内部实现**（如 `limiter._storage`）。确无公开 API 时，必须在该处注释说明原因，并补一条“属性存在性”断言测试，防止升级炸裂。
-3. **新增依赖前先核对既有依赖**：不得声明了却从未使用（`Authlib` 是反例），也不得为一个小函数引入重依赖；引入前确认是否为纯 Python、是否需要系统库。
-4. **契约相关逻辑不换库**：统一响应封套、`ETag`/`If-Match` 乐观锁、`Origin`/`CSRF` 校验、院网私有 SSO 协议、老库 ETL 映射，均以现有实现为准；引入会改变 HTTP 响应形态的库视为违规。
+1. **能用成熟封装就不手写**：HTTP 传输、OIDC、缓存、限流、文件格式识别、CSV/Markdown 解析、邮箱校验、SQL 模糊匹配等通用能力一律用成熟库的**既有封装形式**（装饰器、中间件、类型注解），不在业务层重写协议细节。已落地示例：`filetype`、`defusedcsv`、`markdown-it-py`、`redis.asyncio.lock.Lock`、`slowapi` 装饰器、`email-validator`、`SQLAlchemy.icontains(autoescape=True)`、进程级共享 `httpx.AsyncClient`。
+2. **不要为了“干净”拆掉现成封装**：库自带的装饰器/中间件即使内部用到私有属性，也比自己接线一套等价机制更好。确需绕开时先证明“库的该封装无法满足需求”，并在 DEVLOG 写明理由；禁止一边说着“用库”一边把库拆成底层 API 重写。
+3. **禁止空转封装**：不写只做转发的函数（`def f(x): return g(x)`），不写「为常量再包一层」（如 `_blank_to_none` 仅调用 `_empty_to(value, None)`）。判断标准：删掉它之后调用处是否更清楚？如果不是，它就不该存在。语义化的一行封装（如路由里 `return ok_response(...)`）例外。
+4. **禁止手写库已有的转换或校验**：布尔字符串真值表、数字解析、LIKE 通配符转义、邮箱格式、分页切片、请求体类型校验，均交给库（`BeforeValidator`、`icontains(autoescape=True)`、`EmailStr`/`email-validator`、`parse_page_args`、Pydantic 模型）。同一规则只允许存在一处实现。
+5. **禁止重复实现工具函数**：同一工具被 ≥2 处使用就必须上收到 `core/` 或 `integrations/base.py`，不得在兄弟模块各复制一份（`_requested_days`、`_day`、`TASK_DONE_STATES` 都踩过）。
+6. **禁止重复校验**：请求体已由 Pydantic 模型保证类型后，service 不得再写一遍 `isinstance` / 字符串真值判断；模型与业务各管一层——模型管类型与必填，service 管业务规则（长度、状态机、唯一性）。
+7. **新增依赖前先核对既有依赖**：不得声明了却从未使用（`Authlib` 是反例），也不得为一个小函数引入重依赖；引入前确认是否为纯 Python、是否需要系统库。
+8. **契约相关逻辑不换库**：统一响应封套、`ETag`/`If-Match` 乐观锁、`Origin`/`CSRF` 校验、院网私有 SSO 协议、老库 ETL 映射，均以现有实现为准；引入会改变 HTTP 响应形态的库视为违规。
+
+**交付前自查（每条改动都要过一遍）**：
+
+- 本次新增的每个函数，能不能用一行现有调用替掉？有没有只做转发的？
+- 手写的解析/校验，是否对应某个库方法或已有工具？
+- 同类实现是否在别的模块已经存在？
+- 有没有读写库的私有属性？
+- 模型已经保证的类型，service 里是否又判断了一遍？

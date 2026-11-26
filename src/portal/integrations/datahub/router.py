@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Request, Response
 
 from portal.auth.session import AppSettings, CacheRedis, CurrentUser, DBSession
 from portal.core.responses import ok_response
+from portal.integrations.base import requested_days
 from portal.integrations.datahub.service import fetch_catalog, fetch_statistics
 
 router = APIRouter()
 
 
-def _requested_days(days: int) -> int:
-    if days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-    return days
 
 
 @router.get("/api/v1/data/statistics")
@@ -31,7 +28,7 @@ async def data_statistics(
         session=db,
         user=auth.user,
         scope=scope.strip(),
-        days=_requested_days(days),
+        days=requested_days(days),
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),

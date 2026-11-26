@@ -771,12 +771,9 @@ async def fetch_model_dashboard(
             admin_queries[f"window:{mname}"] = client.admin_get("/api/log/", {**base_q, **window})
         sections.update(await collect_sections(admin_queries))
 
-        def _cnt(key: str) -> Any:
-            return _sec_data(key).get("total")
-
         for mname, mrow in models_map.items():
-            mrow["total_requests"] = _cnt(f"total:{mname}")
-            mrow["count"] = _cnt(f"window:{mname}")
+            mrow["total_requests"] = _sec_data(f"total:{mname}").get("total")
+            mrow["count"] = _sec_data(f"window:{mname}").get("total")
 
         summary: dict[str, Any] = dict(quality.get("summary") or {})
         if not any(
@@ -801,7 +798,7 @@ async def fetch_model_dashboard(
                     else sum(v for v, _ in pairs) / len(pairs),
                     digits,
                 )
-        summary["request_count"] = _cnt("window_calls")
+        summary["request_count"] = _sec_data("window_calls").get("total")
         summary.setdefault("window_start", window["start_timestamp"])
         summary.setdefault("window_end", window["end_timestamp"])
 
