@@ -24,6 +24,10 @@ from portal.core.redis import RedisHelper
 DEFAULT_CONNECT_TIMEOUT = 5.0
 DEFAULT_READ_TIMEOUT = 10.0
 
+_shared_clients: dict[bool | int, httpx.AsyncClient] = {}
+_shared_enabled = False
+_ssl_contexts: dict[str, ssl.SSLContext] = {}
+
 
 def cst_now_iso() -> str:
     return datetime.now(CST).isoformat(timespec="seconds")
@@ -170,12 +174,43 @@ def resolve_ssl_verify(
         path = Path(cleaned_ca)
         if not path.is_file():
             raise HTTPException(503, f"配置的上游 CA 证书文件不存在：{cleaned_ca}")
-        return ssl.create_default_context(cafile=str(path))
+        context = _ssl_contexts.get(cleaned_ca)
+        if context is None:
+            context = ssl.create_default_context(cafile=str(path))
+            _ssl_contexts[cleaned_ca] = context
+        return context
     return True
 
 
 class _TransientUpstreamError(Exception):
     """可安全重试的瞬时连接/超时故障（仅用于幂等 GET）。"""
+
+
+def init_http_client() -> None:
+    """启用进程级共享连接池（由应用 lifespan 调用；未启用时保持每次独立客户端）。"""
+    global _shared_enabled
+    _shared_enabled = True
+
+
+async def close_http_client() -> None:
+    global _shared_enabled
+    for client in _shared_clients.values():
+        await client.aclose()
+    _shared_clients.clear()
+    _shared_enabled = False
+
+
+def _shared_client(verify: bool | ssl.SSLContext) -> httpx.AsyncClient:
+    key: bool | int = verify if isinstance(verify, bool) else id(verify)
+    client = _shared_clients.get(key)
+    if client is None:
+        client = httpx.AsyncClient(
+            verify=verify,
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+        )
+        _shared_clients[key] = client
+    return client
 
 
 async def async_http_request(
@@ -189,23 +224,26 @@ async def async_http_request(
     timeout_seconds: float = DEFAULT_READ_TIMEOUT,
     cookies: dict[str, str] | None = None,
 ) -> httpx.Response:
-    """使用 httpx.AsyncClient 发起直连请求（禁止重定向，避免 Authorization 外泄）。"""
-    client_timeout = httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT)
+    """发起上游请求（禁止重定向，避免 Authorization 外泄）；生产环境复用共享连接池。"""
+    request_kwargs: dict[str, Any] = {
+        "method": method,
+        "url": url,
+        "headers": headers,
+        "params": params,
+        "json": json_body,
+        "cookies": cookies,
+        "timeout": httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
+    }
 
     async def _do_once() -> httpx.Response:
+        if _shared_enabled:
+            return await _shared_client(verify).request(**request_kwargs)
         async with httpx.AsyncClient(
             verify=verify,
-            timeout=client_timeout,
             follow_redirects=False,
+            timeout=httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
         ) as client:
-            return await client.request(
-                method=method,
-                url=url,
-                headers=headers,
-                params=params,
-                json=json_body,
-                cookies=cookies,
-            )
+            return await client.request(**request_kwargs)
 
     if method.upper() == "GET":
         @retry(

@@ -47,3 +47,12 @@
   - `uv run mypy src`
   - `uv run pytest -v`
 - 任何需要变更既有接口语义、表结构或环境变量字典的改动，先更新对应 `docs/*.md` 与 `docs/DEVLOG.md`，经确认后再修改代码。
+
+---
+
+## 5. 库优先与选型红线
+
+1. **能用成熟库就不手写**：HTTP 传输、OIDC、缓存、限流、文件格式识别、CSV/Markdown 解析等通用能力一律优先选成熟库，不在业务层重写协议细节。已落地示例：`filetype`（图片真实格式）、`defusedcsv`（CSV 公式注入）、`markdown-it-py`（Markdown 摘要）、`redis.asyncio.lock.Lock`（分布式锁）、进程级共享 `httpx.AsyncClient`（连接池）。
+2. **禁止依赖库私有属性或内部实现**（如 `limiter._storage`）。确无公开 API 时，必须在该处注释说明原因，并补一条“属性存在性”断言测试，防止升级炸裂。
+3. **新增依赖前先核对既有依赖**：不得声明了却从未使用（`Authlib` 是反例），也不得为一个小函数引入重依赖；引入前确认是否为纯 Python、是否需要系统库。
+4. **契约相关逻辑不换库**：统一响应封套、`ETag`/`If-Match` 乐观锁、`Origin`/`CSRF` 校验、院网私有 SSO 协议、老库 ETL 映射，均以现有实现为准；引入会改变 HTTP 响应形态的库视为违规。

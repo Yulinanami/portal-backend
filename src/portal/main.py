@@ -17,6 +17,7 @@ from portal.core.logging import configure_logging
 from portal.core.redis import close_redis, init_redis
 from portal.core.responses import register_exception_handlers
 from portal.integrations.aistation.router import router as aistation_router
+from portal.integrations.base import close_http_client, init_http_client
 from portal.integrations.dify.router import router as dify_router
 from portal.integrations.dify.service import fetch_agent_snapshot
 from portal.integrations.newapi.router import router as newapi_router
@@ -38,9 +39,11 @@ async def _default_lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging(settings.log_level)
     init_db_engine(settings)
     init_redis(settings)
+    init_http_client()
     try:
         yield
     finally:
+        await close_http_client()
         await close_redis()
         await dispose_db_engine()
 

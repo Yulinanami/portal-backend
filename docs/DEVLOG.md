@@ -137,6 +137,16 @@
 
 ---
 
+### `2026-11-27` — Step 8：库优先重构（第一批：解析与传输层去手写）
+- **完成项**：
+  - 新增运行时依赖 `filetype`、`defusedcsv`、`markdown-it-py`；`AGENTS.md` 增加「5. 库优先与选型红线」。
+  - `modules/news/service.py`：`summary_for` 改为 `markdown-it-py` AST 提取（跳过代码块与表格）；`detect_image_mime` 改用 `filetype` 识别真实格式，移除手写魔数判断。
+  - `integrations/newapi/service.py`：日志 CSV 改用 `defusedcsv.writer`，移除手写公式注入前缀逻辑。
+  - `integrations/base.py` + `main.py`：新增进程级共享 `httpx.AsyncClient`（按 `verify` 分池、`SSLContext` 按 CA 路径缓存），由 lifespan 初始化与关闭；未启用共享时保留原「每请求独立客户端」路径供测试使用。
+- **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更；`pyproject.toml` 与 `uv.lock` 新增 3 个依赖。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（64 source files）；`uv run pytest -q` 24 passed。
+- **遗留与下一步**：共享连接池仅在生产 lifespan 生效，需重建镜像后实测；第二批计划用 `redis.asyncio.lock.Lock` 替换手写分布式锁，第三批用 Authlib 替换手写 OIDC 客户端。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

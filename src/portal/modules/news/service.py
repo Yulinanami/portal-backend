@@ -10,7 +10,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import filetype
 from fastapi import HTTPException
+from markdown_it import MarkdownIt
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +58,8 @@ TIME_FORMATS = (
 )
 MIN_PUBLISHED = datetime(2020, 1, 1)
 
+_MARKDOWN = MarkdownIt("commonmark").enable("table")
+
 
 def beijing_now() -> datetime:
     return utcnow_naive() + timedelta(hours=8)
@@ -91,40 +95,49 @@ def parse_cst_time(value: Any) -> datetime | None:
 
 
 def summary_for(markdown: Any) -> str:
-    """从正文抽取纯文本摘要（剥离代码块、表格与链接，截断于 120 字）。"""
-    text = re.sub(r"```.*?```", " ", str(markdown or ""), flags=re.S)
-    text = re.sub(r"`([^`]*)`", r"\1", text)
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    lines: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or re.match(r"^\|?[\s:|-]+\|?$", line) or line.startswith("|"):
+    """按 Markdown AST 抽取纯文本摘要（跳过代码块与表格，截断于 120 字）。"""
+    source = str(markdown or "")
+    if not source.strip():
+        return ""
+    blocks: list[str] = []
+    table_depth = 0
+    for token in _MARKDOWN.parse(source):
+        if token.type == "table_open":
+            table_depth += 1
             continue
-        line = re.sub(r"^#{1,6}\s*", "", line)
-        line = re.sub(r"^>\s*", "", line)
-        line = re.sub(r"^(?:[-+*]|\d+\.)\s+", "", line)
-        line = re.sub(r"^[-*_]{3,}$", "", line)
-        line = line.replace("**", "").replace("__", "")
-        if line:
-            lines.append(line)
-    plain = re.sub(r"\s+", " ", " ".join(lines)).strip()
+        if token.type == "table_close":
+            table_depth = max(0, table_depth - 1)
+            continue
+        if token.type != "inline" or table_depth > 0:
+            continue
+        text = _inline_text(token)
+        if text.strip():
+            blocks.append(text)
+    plain = re.sub(r"\s+", " ", " ".join(blocks)).strip()
     if len(plain) <= SUMMARY_CHARS:
         return plain
     return plain[:SUMMARY_CHARS] + "…"
 
 
+def _inline_text(token: Any) -> str:
+    """拼接行内 token 的可见文本（保留链接文字与图片 alt，换行折叠为空格）。"""
+    chunks: list[str] = []
+    for child in token.children or []:
+        if child.type in ("text", "code_inline"):
+            chunks.append(child.content)
+        elif child.type == "image":
+            chunks.append(_inline_text(child))
+        elif child.type in ("softbreak", "hardbreak"):
+            chunks.append(" ")
+    return "".join(chunks)
+
+
 def detect_image_mime(content: bytes) -> str | None:
-    """依据二进制文件头魔数识别图片真实 MIME，不轻信客户端申报。"""
-    if content.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if content.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if content.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
-        return "image/webp"
-    return None
+    """依据二进制真实格式识别图片 MIME，不轻信客户端申报。"""
+    kind = filetype.guess(content)
+    if kind is None or kind.mime not in MIME_EXTENSIONS:
+        return None
+    return str(kind.mime)
 
 
 def _cover_url(asset_id: int | None) -> str:

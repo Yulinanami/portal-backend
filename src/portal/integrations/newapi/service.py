@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import csv
 import io
 from datetime import datetime, timedelta
 from typing import Any
@@ -11,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 import orjson
+from defusedcsv import csv as defusedcsv
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1151,29 +1151,23 @@ async def fetch_model_logs(
 
 
 def build_logs_csv(items: list[dict[str, Any]]) -> bytes:
-    """导出 UTF-8 BOM CSV 并对公式注入前缀加单引号转义。"""
+    """导出 UTF-8 BOM CSV，由 defusedcsv 处理公式注入转义。"""
     output = io.StringIO(newline="")
-    writer = csv.writer(output)
+    writer = defusedcsv.writer(output)
     writer.writerow(("时间", "模型", "结果", "耗时毫秒", "输入Token", "输出Token", "来源密钥"))
     for row in items:
-        vals = [
-            row.get(k)
-            for k in (
-                "time",
-                "model",
-                "status",
-                "use_time_ms",
-                "input_tokens",
-                "output_tokens",
-                "token_name",
-            )
-        ]
         writer.writerow(
             [
-                f"'{v}"
-                if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
-                else v
-                for v in vals
+                row.get(k)
+                for k in (
+                    "time",
+                    "model",
+                    "status",
+                    "use_time_ms",
+                    "input_tokens",
+                    "output_tokens",
+                    "token_name",
+                )
             ]
         )
     return ("\ufeff" + output.getvalue()).encode("utf-8")

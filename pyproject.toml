@@ -26,6 +26,9 @@ dependencies = [
     "asgi-correlation-id>=4.3.3",
     "python-multipart>=0.0.12",
     "gmssl>=3.2.2",
+    "filetype>=1.2.0",
+    "defusedcsv>=3.0.0",
+    "markdown-it-py>=4.3.0",
 ]
 
 [project.scripts]
