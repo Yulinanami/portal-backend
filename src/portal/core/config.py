@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote_plus
 
 from pydantic import Field, model_validator
@@ -23,6 +24,14 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # 测试运行时自动屏蔽磁盘 .env，避免本地运维配置污染单测环境变量。
+        if "_env_file" not in kwargs and (
+            os.getenv("APP_ENV") == "test" or "PYTEST_CURRENT_TEST" in os.environ
+        ):
+            kwargs["_env_file"] = None
+        super().__init__(*args, **kwargs)
 
     # --- 基础与安全 ---
     app_env: Literal["dev", "test", "prod"] = "prod"

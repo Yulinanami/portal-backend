@@ -125,6 +125,16 @@
 - **遗留与下一步**：
   - 全量计划阶段已完成，待部署阶段按 `.env` 填入真实生产秘钥并执行 `alembic upgrade head`、`migrate_from_v1.py`（若迁移老库）与 `docker compose up -d --build` 即可上线。
 
+### `2026-11-26` — 运行时联调：Docker 容器化启动与测试隔离加固
+- **完成项**：
+  - 修复 `pyproject.toml` 运行时依赖：将 `SQLAlchemy[asyncio]>=2.0.35` 与 `greenlet>=3.1.0` 从 `dev` 组提升至主 `dependencies` 并刷新 `uv.lock`，解决非开发容器镜像执行 `alembic upgrade head` 报 `No module named 'greenlet'` 问题。
+  - 加固 `Settings.__init__`：当处于 `PYTEST_CURRENT_TEST` 或 `APP_ENV=test` 时默认忽略磁盘 `.env`，保障部署机存在真实 `.env` 时自动化测试依然隔离可重复。
+  - 在本机基于 `../portal-project/.env` 与 `platforms.local.json` 生成独立 `.env`（隔离库 `portal_v2`），执行 `docker compose --profile local-db up -d --build` 真实构建 `ai4s-portal-v2:local` 并成功拉起全套容器（`mysql`、`redis`、`init`、`portal`、`gateway`）。
+- **验证结果**：
+  - `portal-backend-init-1`：在真实 `MySQL 8.4` 完成 `alembic upgrade head`（18 张表）与 `portal-cli bootstrap`（6 平台/系统设置/2 新闻栏目/中心概况/本地管理员）。
+  - `docker compose --profile local-db ps`：`gateway`（`127.0.0.1:8806->443/tcp`）、`portal`、`mysql`、`redis` 均显示 `healthy`。
+  - 实时 HTTPS 探活（`https://127.0.0.1:8806`）：`/healthz`（200）、`/api/healthz`（200）、`/auth/healthz`（200）、`/sso-assets/auth.css`（200）、`/api/v1/news/context`（200）、`/api/v1/news`（200）、`/api/v1/about`（200）、`/login`（302）、`/v2.html`（302）、`/api/v1/platforms`（401 未登录守卫）全部符合预期。
+
 ---
 
 ### 更新模板（后续步骤完成时按此格式追加）
