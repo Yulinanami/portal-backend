@@ -1,0 +1,49 @@
+# AI4S 统一门户新后端（`portal-backend`）项目规范与上下文导航
+
+> 本文件位于工程根目录，供 Antigravity 等 AI 编程助手在每次进入本工作区会话时自动加载项目目标、不可逾越的边界与权威设计文档索引。（注：在 IDE 中直接以 `portal-backend` 作为工作区根目录或工作目录时自动生效。）
+
+---
+
+## 1. 项目目标与架构定位
+
+- **核心使命**：在独立目录 `portal-backend` 下，使用 **Python 3.11+ / FastAPI / SQLAlchemy 2.0 (Async) / Alembic / Redis / httpx** 从 0 重写 AI4S 统一门户后端，**100% 保持既有 HTTP 契约、响应封套（`{code, message, request_id, data, meta}`）、乐观锁（`ETag` / `If-Match`）与安全机制**，确保现有前端无需改动即可接入。
+- **关键决策（不可擅自更改）**：
+  1. **不重复造轮子**：优先使用成熟开源库（`pydantic-settings`、`Authlib`、`pwdlib[argon2]`、`cryptography.fernet`、`slowapi`、`tenacity`、`structlog`、`asgi-correlation-id`、`orjson`、`uv`）。
+  2. **容器收拢与基础设施**：合并原 `auth` + `business` 为单后端容器 `portal`，前置 `gateway`（Nginx TLS），引入 `redis:7-alpine` 托管会话 / 限流 / 隔离缓存 / 分布式锁，对接既有 `MySQL 8`（另提供 `--profile local-db` 本地开发数据库）。
+  3. **配置统一**：唯一静态 `.env` + 数据库运行时平台配置（Redis `portal:config:snapshot` 缓存），彻底废除多份 `.env`、`platforms.local.json` 与运行时改写 `os.environ`。
+  4. **从 0 建表 + 只迁数据**：重建 18 张精简规范业务表，`news_assets` 图片二进制落 Docker Volume 目录，通过 `scripts/migrate_from_v1.py` 只读抽取并清洗迁移老库有效数据。
+  5. **外部桥梁与已确认口径**：
+     - 继续对接外部已部署 OIDC / MSSO 桥及各平台 SSO 入口，不在本项目重建桥。
+     - 彻底剔除 `demo_data.json` 假人/假账单兜底；科研/数据未配置接入时返回真实空列表与 `not_connected` 状态（`as_of` 为东八区当日 `'YYYY-MM-DD'`）。
+     - `GET /api/v1/operation-logs` **沿用原后端 `super_admin` 查全站、其余角色查本人**口径。
+     - Dify `/api/v1/favorites` 必须使用个人控制台会话实时读取，未授权个人会话直接返回 `503`；NewAPI 揭示明文接口将上游 `401`/`403` 统一映射为门户 `403`（防触发前端跳转 `/login`）。
+
+---
+
+## 2. 不可违背的红线（Hard Boundaries）
+
+1. **原工程 `../portal-project` 全目录严格只读**：不得修改、删除、重构其中的任何后端代码、脚本或前端 Vue/JS/CSS 源码；前端仅在构建镜像或部署时只读复用其构建产物。
+2. **禁止范围外扩展与伪造兜底**：未经明确授权，不新增文档/脚本/兼容假数据，不恢复已废弃表（如旧版会话表、`compute_*`、`seed_*` 等）。
+3. **安全基线不得降级**：写请求强校验同源/白名单 `Origin`/`Referer` 与 `X-CSRF-Token`；敏感凭据密文存库与 Redis；外部请求统一禁止默认 `verify=False` 与无界缓存。
+
+---
+
+## 3. 必读权威文档与开发日志（按需精准查阅）
+
+新会话开展任何设计、编码、迁移或测试工作前，**先核对进度日志，再按模块查阅对应设计文档**：
+
+1. **开发进度与决策日志**：`docs/DEVLOG.md`
+   - **硬性要求**：每次新会话先读取当前阶段与待办清单；**每完成一个实施步骤或做出架构/接口变更，必须同步更新 `docs/DEVLOG.md`**，确保进度可追踪、可交接。
+2. **总体架构、组件选型、配置字典与缺陷修复矩阵**：`docs/01-总体架构与技术方案.md`
+3. **18 张表结构、Redis 键空间与老库 ETL 迁移规则**：`docs/02-数据库设计与迁移方案.md`
+4. **全量 HTTP 路由契约、响应边界与五大上游平台适配细节**：`docs/03-接口契约与模块详细设计.md`
+
+---
+
+## 4. 工程开发与交付检查规约
+
+- 包管理与工具链统一使用 `uv`；提交或汇报某阶段完成前，需实跑对应验证并通过：
+  - `uv run ruff check .`
+  - `uv run mypy src`
+  - `uv run pytest -v`
+- 任何需要变更既有接口语义、表结构或环境变量字典的改动，先更新对应 `docs/*.md` 与 `docs/DEVLOG.md`，经确认后再修改代码。
