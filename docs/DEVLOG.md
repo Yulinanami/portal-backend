@@ -6,7 +6,7 @@
 
 ## 1. 当前状态总览
 
-- **当前阶段**：设计阶段完成，工程建档收尾，待进入 **Step 2：工程骨架、配置与基础设施/ORM 基线**
+- **当前阶段**：已完成 **Step 2**（工程骨架、统一配置、核心基础设施、18 张表 ORM 与 Alembic 迁移），正在推进 **Step 3：统一认证、会话与平台单点登录（`auth/*`）**
 - **最近更新**：`2026-11-26`
 
 | 阶段 | 内容摘要 | 状态 | 对应依据 / 交付物 |
@@ -14,8 +14,8 @@
 | **Step 0** | 原项目全量审计、前端视图与回归用例核验 | ✅ 已完成 | 原工程只读勘察报告 & `03` 契约校准 |
 | **Step 1** | 编写总体架构、数据库设计、接口契约三大设计文档 | ✅ 已完成 | [01-总体架构](01-总体架构与技术方案.md) / [02-数据库](02-数据库设计与迁移方案.md) / [03-接口契约](03-接口契约与模块详细设计.md) |
 | **Pre-Start** | 建立项目持久化提示词与可查询开发日志 | ✅ 已完成 | [AGENTS.md](../AGENTS.md)、`docs/DEVLOG.md` |
-| **Step 2** | 工程骨架（`pyproject.toml`、`uv`、`.env.example`、`core/*`、`db/models.py`、Alembic `0001`、`cli.py`） | ⏸ 待开工 | 等待用户确认开始 |
-| **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | ⬜ 待开始 | 见实施计划 Step 3 |
+| **Step 2** | 工程骨架（`pyproject.toml`、`uv`、`.env.example`、`core/*`、`db/models.py`、Alembic `0001`、`cli.py`） | ✅ 已完成 | `src/portal/core/*`、`src/portal/db/*`、`alembic/`、`tests/test_core_and_models.py` |
+| **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | 🔄 进行中 | 见实施计划 Step 3 |
 | **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ⬜ 待开始 | 见实施计划 Step 4 |
 | **Step 5** | 五大外部平台异步适配层（`integrations/*`） | ⬜ 待开始 | 见实施计划 Step 5 |
 | **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | ⬜ 待开始 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
@@ -49,7 +49,22 @@
      - `docs/03-接口契约与模块详细设计.md`（全部路由契约、错误码、前端兼容修复细则及已确认的 `operation-logs` 口径）。
   3. 新建 `AGENTS.md` 作为会话级自动注入项目规范与文档索引，并建立本 `docs/DEVLOG.md`。
 - **下一步计划**：
-  - 待用户确认后启动 **Step 2**：创建 `pyproject.toml`、`uv` 环境初始化、`.env.example`、`core/*` 基础设施、18 张表 SQLAlchemy ORM 模型、Alembic `0001_initial_schema.py` 与 `cli.py`。
+  - 进入 **Step 3**：实现 `src/portal/auth/*`（Redis 滑动会话、OIDC PKCE/JWKS、MSSO 兼容、本地管理员防爆破、`bind_user` 身份隔离及全平台 SSO 单点）。
+
+### `2026-11-26` — Step 2：工程骨架、基础设施与 18 张表数据基线
+- **完成项**：
+  - 初始化 `pyproject.toml`、`uv.lock`（Python 3.12.11 虚拟环境）与统一 `.env.example`。
+  - 实现基础设施层 `src/portal/core/`：`config.py`（Pydantic Settings 唯一静态配置 + `prod` 强密钥守卫）、`crypto.py`（`Fernet` 加密 + `pwdlib[argon2]` 哈希及老库 PBKDF2 无感升级验证）、`db.py`（AsyncEngine / UTC 时间工具）、`redis.py`（`GETDEL` 消费、Lua 释放锁及 Pure-Python FakeRedis 回退、熔断器）、`security.py`（`Origin/Referer`、CSRF、`If-Match`、`safe_return_to`）、`limiter.py`（受信任代理真实 IP 解析 + `slowapi`）、`logging.py`（`structlog` + `asgi-correlation-id`）、`responses.py`（统一封套、`ETag` 与全局异常映射）、`constants.py`。
+  - 完成 18 张全新业务表 ORM（`src/portal/db/models.py`）、`alembic/versions/0001_initial_schema.py`、默认中心概况 `src/portal/modules/about/defaults.py` 及幂等引导工具 `src/portal/cli.py`。
+- **配置/迁移/接口变更**：
+  - 为确保 18 张表在 MySQL 8 与内存 SQLite 测试间 DDL 一致且支持联合唯一索引，将 `docs/02-数据库设计与迁移方案.md` 中的 `user_auth_identities.issuer_hash` 调整为 ORM `before_insert`/`before_update` 事件写入 `SHA256(issuer)` 至 `BINARY(32)`，其余契约与文档完全一致。
+- **验证结果**：
+  - `uv run ruff check .`：通过（0 errors）。
+  - `uv run mypy src`：通过（18 source files，0 issues）。
+  - `uv run pytest -v`：7 passed in 0.92s（覆盖配置校验、Fernet 与 PBKDF2→Argon2 升级、Redis 原子状态/锁/熔断、18 张表 MySQL DDL 编译、身份隔离约束、Bootstrap 幂等性及 Alembic `upgrade head` 全表核对）。
+  - `uv run alembic upgrade head --sql`（MySQLImpl）：成功生成全套 18 张表及 `alembic_version` DDL。
+- **遗留与下一步**：
+  - 推进 **Step 3：统一认证、会话与平台单点登录（`auth/*`）**。
 
 ---
 

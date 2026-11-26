@@ -1,0 +1,148 @@
+"""统一 JSON 响应封套、ETag 乐观锁头与全局异常处理。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from asgi_correlation_id import correlation_id
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import ORJSONResponse
+from redis.exceptions import RedisError
+from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+
+def current_request_id() -> str:
+    return correlation_id.get() or ""
+
+
+def ok_response(
+    data: Any = None,
+    *,
+    message: str = "",
+    meta: dict[str, Any] | None = None,
+    status_code: int = 200,
+    headers: dict[str, str] | None = None,
+    etag_version: int | str | None = None,
+    cache_control: str = "no-store",
+) -> ORJSONResponse:
+    """构造对齐原门户契约的统一成功 JSON 响应。"""
+    final_meta: dict[str, Any] = {
+        "state": "ready",
+        "data_origin": "portal",
+        "scope": "self",
+    }
+    if meta:
+        final_meta.update(meta)
+
+    if etag_version is None and isinstance(data, dict) and "row_version" in data:
+        etag_version = data["row_version"]
+
+    resp_headers: dict[str, str] = {"Cache-Control": cache_control}
+    if etag_version is not None:
+        resp_headers["ETag"] = f'"{etag_version}"'
+    if headers:
+        resp_headers.update(headers)
+
+    body = {
+        "code": "OK",
+        "message": message,
+        "request_id": current_request_id(),
+        "data": data,
+        "meta": final_meta,
+    }
+    return ORJSONResponse(content=body, status_code=status_code, headers=resp_headers)
+
+
+def error_response(
+    *,
+    code: str,
+    message: str,
+    status_code: int,
+    data: Any = None,
+    headers: dict[str, str] | None = None,
+) -> ORJSONResponse:
+    resp_headers = {"Cache-Control": "no-store"}
+    if headers:
+        resp_headers.update(headers)
+    return ORJSONResponse(
+        content={
+            "code": code,
+            "message": message,
+            "request_id": current_request_id(),
+            "data": data,
+            "meta": {"state": "error", "data_origin": "portal", "scope": "self"},
+        },
+        status_code=status_code,
+        headers=resp_headers,
+    )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """为 FastAPI 实例注册全局统一异常处理器。"""
+
+    @app.exception_handler(HTTPException)
+    async def handle_http_exception(_request: Request, exc: HTTPException) -> ORJSONResponse:
+        detail = exc.detail
+        if isinstance(detail, dict):
+            code = str(detail.get("code") or "REQUEST_FAILED")
+            message = str(detail.get("message") or "请求失败。")
+            data = detail.get("data")
+        else:
+            code = "UNAUTHENTICATED" if exc.status_code == 401 else "REQUEST_FAILED"
+            message = str(detail or "请求失败。")
+            data = {"login_url": "/login"} if exc.status_code == 401 else None
+        return error_response(
+            code=code,
+            message=message,
+            status_code=exc.status_code,
+            data=data,
+            headers=dict(exc.headers) if exc.headers else None,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> ORJSONResponse:
+        errors = exc.errors()
+        first_msg = errors[0].get("msg", "参数校验失败") if errors else "参数校验失败"
+        return error_response(
+            code="INVALID_PARAMETERS",
+            message=f"请求参数不合法：{first_msg}",
+            status_code=422,
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def handle_integrity_error(_request: Request, _exc: IntegrityError) -> ORJSONResponse:
+        return error_response(
+            code="DATA_CONFLICT",
+            message="数据唯一约束或关联状态冲突，请刷新后重试。",
+            status_code=409,
+        )
+
+    @app.exception_handler(OperationalError)
+    async def handle_db_operational_error(
+        _request: Request, _exc: OperationalError
+    ) -> ORJSONResponse:
+        return error_response(
+            code="DATABASE_UNAVAILABLE",
+            message="数据库服务暂时不可用，请稍后重试。",
+            status_code=503,
+        )
+
+    @app.exception_handler(RedisError)
+    async def handle_redis_error(_request: Request, _exc: RedisError) -> ORJSONResponse:
+        return error_response(
+            code="DATABASE_UNAVAILABLE",
+            message="缓存与会话服务暂时不可用，请稍后重试。",
+            status_code=503,
+        )
+
+    @app.exception_handler(RateLimitExceeded)
+    async def handle_rate_limit(_request: Request, _exc: RateLimitExceeded) -> ORJSONResponse:
+        return error_response(
+            code="RATE_LIMITED",
+            message="操作过于频繁，请稍后再试。",
+            status_code=429,
+        )

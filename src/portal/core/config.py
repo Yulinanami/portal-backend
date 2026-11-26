@@ -1,0 +1,192 @@
+"""统一环境变量配置与校验（替代多份 .env 与 platforms.local.json）。"""
+
+from __future__ import annotations
+
+import ipaddress
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+from urllib.parse import quote_plus
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_INSECURE_SECRET = "replace-with-strong-random-secret-key-at-least-32-chars"
+
+
+class Settings(BaseSettings):
+    """门户服务单一权威静态配置模型。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- 基础与安全 ---
+    app_env: Literal["dev", "test", "prod"] = "prod"
+    portal_secret_key: str = Field(default=DEFAULT_INSECURE_SECRET)
+    cookie_secure: bool = True
+    allowed_origins: str = ""
+    session_idle_seconds: int = Field(default=7200, ge=60, le=86400)
+    session_max_age_seconds: int = Field(default=28800, ge=300, le=604800)
+    log_level: str = "INFO"
+    frontend_dist_dir: Path = Path("/app/frontend/dist")
+    news_assets_dir: Path = Path("/app/data/news-assets")
+    trusted_proxies: str = "127.0.0.1,172.16.0.0/12,10.0.0.0/8"
+
+    # --- 数据库与 Redis ---
+    database_url: str = ""
+    mysql_host: str = "127.0.0.1"
+    docker_mysql_host: str = "host.docker.internal"
+    mysql_port: int = Field(default=3306, ge=1, le=65535)
+    mysql_database: str = "portal_v2"
+    mysql_user: str = "portal"
+    mysql_password: str = ""
+    redis_url: str = "redis://redis:6379/0"
+    upstream_cache_seconds: int = Field(default=30, ge=1, le=3600)
+    dify_cache_seconds: int = Field(default=60, ge=1, le=3600)
+    integration_cache_seconds: int = Field(default=30, ge=1, le=3600)
+
+    # --- 门户认证（外部 OIDC 桥 / MSSO） ---
+    auth_mode: Literal["oidc", "msso"] = "oidc"
+    oidc_issuer: str = "http://192.168.200.136:8801"
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = "https://127.0.0.1:8806/sso/callback"
+    oidc_scopes: str = "openid profile email"
+
+    sso_base: str = "https://officeinfo.zaas.ac.cn"
+    sso_appid: str = ""
+    sso_secret: str = ""
+    sso_redirect_url: str = ""
+
+    portal_bootstrap_admin: str = ""
+    portal_bootstrap_reactivate: bool = False
+    portal_admin_username: str = "admin"
+    portal_admin_password: str = ""
+
+    # --- 模型服务（NewAPI） ---
+    newapi_base: str = "https://llm.ai.izaas.cn"
+    newapi_client_id: str = ""
+    newapi_redirect: str = ""
+    bridge_authorize: str = "http://192.168.200.136:8801/authorize"
+    newapi_admin_username: str = ""
+    newapi_admin_password: str = ""
+    newapi_admin_token: str = ""
+    newapi_admin_user_id: str = ""
+    newapi_admin_login_url: str = ""
+
+    # --- 算力服务（AIStation） ---
+    aistation_portal_base: str = "https://aist.ai.izaas.cn"
+    aistation_base: str = "https://aist.ai.izaas.cn"
+    aistation_api_base: str = "https://192.168.201.2:32002"
+    aistation_svc_user: str = ""
+    aistation_svc_password: str = ""
+    aistation_tls_verify: bool = True
+    aistation_ca_file: str = ""
+    aistation_sso_entry: str = ""
+    aistation_web_base: str = "https://aist.ai.izaas.cn"
+    aistation_login_url: str = ""
+    aistation_ppu_type: str = ""
+
+    # --- 智能体广场（Dify） ---
+    dify_base: str = "https://dify.ai.izaas.cn"
+    dify_sso_entry: str = ""
+    dify_session_endpoint: str = "http://192.168.200.136:8801/dify/session"
+    dify_session_secret: str = ""
+    dify_sso_bridge: str = ""
+    dify_sso_secret: str = ""
+    dify_service_bridge: str = ""
+    dify_service_secret: str = ""
+    dify_console_email: str = ""
+    dify_console_password: str = ""
+
+    # --- 科研助手 / 数据加工与扩展入口 ---
+    research_base: str = "https://research.ai.izaas.cn"
+    research_token: str = ""
+    datahub_base: str = ""
+    data_base: str = "https://datahub.ai.izaas.cn"
+    datahub_token: str = ""
+    datahub_sso_entry: str = ""
+    skillhub_base: str = "https://skills.ai.izaas.cn"
+    skillhub_sso_entry: str = ""
+    mcphub_base: str = "https://mcp.ai.izaas.cn"
+    edu_base: str = "https://edu.ai.izaas.cn"
+
+    @model_validator(mode="after")
+    def validate_security_constraints(self) -> Settings:
+        if self.app_env == "prod":
+            key = self.portal_secret_key.strip()
+            if not key or key == DEFAULT_INSECURE_SECRET or len(key) < 16:
+                raise ValueError(
+                    "prod 环境下必须配置高强度 PORTAL_SECRET_KEY（至少 16 位）。"
+                )
+        if self.session_max_age_seconds < self.session_idle_seconds:
+            self.session_max_age_seconds = self.session_idle_seconds
+        return self
+
+    @property
+    def is_prod(self) -> bool:
+        return self.app_env == "prod"
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url.strip():
+            return self.database_url.strip()
+        user = quote_plus(self.mysql_user)
+        pwd = quote_plus(self.mysql_password)
+        db = quote_plus(self.mysql_database)
+        return (
+            f"mysql+asyncmy://{user}:{pwd}@{self.mysql_host}:{self.mysql_port}/{db}"
+            "?charset=utf8mb4"
+        )
+
+    @property
+    def allowed_origin_list(self) -> list[str]:
+        return [
+            item.strip().rstrip("/")
+            for item in self.allowed_origins.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def trusted_proxy_networks(
+        self,
+    ) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in self.trusted_proxies.split(","):
+            text = raw.strip()
+            if not text:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(text, strict=False))
+            except ValueError:
+                continue
+        return networks
+
+    @property
+    def expected_issuer(self) -> str:
+        if self.auth_mode == "oidc":
+            return self.oidc_issuer.strip().rstrip("/")
+        return f"{self.sso_base.strip().rstrip('/')}/msso"
+
+    @property
+    def effective_aistation_base(self) -> str:
+        return (self.aistation_portal_base or self.aistation_base).strip().rstrip("/")
+
+    @property
+    def effective_datahub_base(self) -> str:
+        return (self.datahub_base or self.data_base).strip().rstrip("/")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """读取并缓存校验后的配置单例。"""
+    return Settings()
+
+
+def clear_settings_cache() -> None:
+    """清理配置缓存（供测试重新注入环境变量后使用）。"""
+    get_settings.cache_clear()
