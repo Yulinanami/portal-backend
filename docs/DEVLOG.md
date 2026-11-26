@@ -168,6 +168,12 @@
 - **验证结果**：`ruff` 通过；`mypy src` 通过（64 files）；`pytest -q` 24 passed；直连生产 MySQL 验证角色/状态/关键字/转义/分页 6 个场景全部正确；容器重建后线上接口复测通过，日志无异常。
 - **遗留与下一步**：`personal/home` 仍返回完整收件箱（按需再加 `limit`）；后续批次为上游回源 singleflight（#3）、无工号降级语义（#5）、`personal/records` 实现（#4）。
 
+### `2026-11-27` — Step 12：上游缓存回源加 singleflight
+- **完成项**：`integrations/base.py` 的 `ScopedUpstreamCache.get_or_fetch` 增加按缓存键的分布式锁（`portal:lock:portal:cache:*`，TTL 30s、等待 5s）：未命中时仅一个调用方回源，其余等待后重新读缓存；`?refresh=1` 仅在持锁方删除旧键后重新回源；Redis 不可用时捕获 `RedisError` 降级为直接回源，保证可用性优先。
+- **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更。
+- **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed 全通过；fakeredis 并发验证 10 个并发请求仅回源 1 次、命中缓存 0 次回源、`refresh=1` 回源 1 次、TTL 过期后回源 1 次；容器重建后 `dashboard/model`、`agents/snapshot`、`research/overview`、`compute/overview` 均 200，无锁键残留与异常日志。
+- **遗留与下一步**：线上未直接统计上游调用次数（无计数器），collapse 行为以并发用例为准；下一批处理无工号时科研/数据的降级语义（#5），随后实现 `personal/records`（#4）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

@@ -267,7 +267,10 @@ async def async_http_request(
 
 
 class ScopedUpstreamCache:
-    """按 system + scope 强隔离的 Redis 缓存与熔断器封装。"""
+    """按 system + scope 强隔离的 Redis 缓存、singleflight 回源与熔断器封装。"""
+
+    LOCK_TTL_SECONDS = 30
+    LOCK_WAIT_SECONDS = 5.0
 
     def __init__(self, redis_helper: RedisHelper, settings: Settings) -> None:
         self.redis = redis_helper
@@ -285,6 +288,12 @@ class ScopedUpstreamCache:
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
         return f"portal:cache:{system}:{scope}:{digest}"
 
+    async def _read_cache(self, key: str) -> Any | None:
+        try:
+            return await self.redis.get_json(key)
+        except RedisError:
+            return None
+
     async def get_or_fetch(
         self,
         *,
@@ -298,35 +307,47 @@ class ScopedUpstreamCache:
         circuit_breaker: bool = True,
     ) -> Any:
         key = self.build_key(system, scope, path, params)
-        if bypass_cache:
+        if not bypass_cache:
+            cached = await self._read_cache(key)
+            if cached is not None:
+                return cached
+
+        async def _fetch_and_store() -> Any:
+            if circuit_breaker and await self.redis.is_breaker_open(system):
+                raise HTTPException(
+                    503, f"{system} 服务近期连续故障，已临时熔断降级，请稍后重试。"
+                )
             try:
-                await self.redis.delete(key)
-            except RedisError:
-                pass
-        else:
-            try:
-                cached = await self.redis.get_json(key)
+                value = await fetcher()
+            except HTTPException as exc:
+                if circuit_breaker and exc.status_code in (502, 503, 504):
+                    await self.redis.record_upstream_failure(system)
+                raise
+            if circuit_breaker:
+                await self.redis.reset_breaker(system)
+            if ttl_seconds > 0:
+                try:
+                    await self.redis.set_json(key, value, ttl_seconds=ttl_seconds)
+                except (RedisError, TypeError, orjson.JSONEncodeError):
+                    pass
+            return value
+
+        # 同一缓存键只允许一个调用方回源，其余等待后直接读缓存，避免过期瞬间打穿上游。
+        try:
+            async with self.redis.distributed_lock(
+                f"portal:lock:{key}",
+                ttl_seconds=self.LOCK_TTL_SECONDS,
+                wait_timeout=self.LOCK_WAIT_SECONDS,
+            ) as acquired:
+                if bypass_cache and acquired:
+                    try:
+                        await self.redis.delete(key)
+                    except RedisError:
+                        pass
+                cached = await self._read_cache(key)
                 if cached is not None:
                     return cached
-            except RedisError:
-                pass
-
-        if circuit_breaker and await self.redis.is_breaker_open(system):
-            raise HTTPException(503, f"{system} 服务近期连续故障，已临时熔断降级，请稍后重试。")
-
-        try:
-            value = await fetcher()
-        except HTTPException as exc:
-            if circuit_breaker and exc.status_code in (502, 503, 504):
-                await self.redis.record_upstream_failure(system)
-            raise
-
-        if circuit_breaker:
-            await self.redis.reset_breaker(system)
-
-        if ttl_seconds > 0:
-            try:
-                await self.redis.set_json(key, value, ttl_seconds=ttl_seconds)
-            except (RedisError, TypeError, orjson.JSONEncodeError):
-                pass
-        return value
+                return await _fetch_and_store()
+        except RedisError:
+            # Redis 不可用时降级为直接回源，不阻塞业务。
+            return await _fetch_and_store()
