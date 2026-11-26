@@ -48,6 +48,16 @@ LEGACY_EXTENSIONS: list[dict[str, str]] = [
     {"name": "在线教育", "slug": "edu", "description": "员工原版课程入口"},
 ]
 
+NAVIGATION_ITEMS: list[dict[str, str]] = [
+    {"id": "services", "label": "应用中心", "route": "services/all"},
+    {"id": "cockpit", "label": "整体驾驶舱", "route": "employee/cockpit/overview"},
+    {"id": "compute", "label": "算力服务", "route": "compute/overview"},
+    {"id": "newapi", "label": "模型服务", "route": "model/overview"},
+    {"id": "assistant", "label": "科研助手", "route": "research/overview"},
+    {"id": "datacraft", "label": "数据加工", "route": "data/stats"},
+    {"id": "agentlab", "label": "智能体广场", "route": "agent/apps"},
+]
+
 DOCUMENT_MODULES: set[str] = {
     "global",
     "compute",

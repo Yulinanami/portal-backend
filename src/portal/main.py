@@ -16,6 +16,13 @@ from portal.core.limiter import configure_limiter, limiter
 from portal.core.logging import configure_logging
 from portal.core.redis import close_redis, init_redis
 from portal.core.responses import register_exception_handlers
+from portal.modules.about.router import router as about_router
+from portal.modules.config.router import router as config_router
+from portal.modules.documents.router import router as documents_router
+from portal.modules.news.router import router as news_router
+from portal.modules.personal.router import router as personal_router
+from portal.modules.users.router import router as users_router
+from portal.modules.web.router import router as web_router
 
 
 @asynccontextmanager
@@ -64,4 +71,11 @@ def create_app(
     app.add_middleware(CorrelationIdMiddleware)
 
     app.include_router(auth_router)
+    app.include_router(config_router)
+    app.include_router(users_router)
+    app.include_router(news_router)
+    app.include_router(about_router)
+    app.include_router(documents_router)
+    app.include_router(personal_router)
+    app.include_router(web_router)
     return app

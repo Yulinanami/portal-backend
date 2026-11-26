@@ -1,0 +1,127 @@
+"""Step 4 验收测试：个人消息全部已读、操作日志 super_admin 口径、前端宿主与 dotfile 404。"""
+
+from __future__ import annotations
+
+from portal.core.db import utcnow_naive
+from portal.db.models import AuditLog, Notification, User
+from tests.conftest import PortalClientTuple, login_as
+
+
+async def test_personal_messages_and_operation_logs_scope(
+    portal_client: PortalClientTuple,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+
+    async with factory() as s:
+        sadmin = User(employee_no="SA1", name="超管", role_code="super_admin", status="active")
+        admin = User(employee_no="AD1", name="普通管理", role_code="admin", status="active")
+        s.add_all([sadmin, admin])
+        await s.flush()
+        now = utcnow_naive()
+        s.add_all(
+            [
+                Notification(
+                    source_system="portal",
+                    source_event_id="ev-1",
+                    recipient_user_id=admin.id,
+                    kind="系统公告",
+                    title="通知一",
+                    description="内容一",
+                    occurred_at=now,
+                ),
+                Notification(
+                    source_system="portal",
+                    source_event_id="ev-2",
+                    recipient_user_id=admin.id,
+                    kind="任务通知",
+                    title="通知二",
+                    description="内容二",
+                    occurred_at=now,
+                ),
+                Notification(
+                    source_system="portal",
+                    source_event_id="ev-other",
+                    recipient_user_id=sadmin.id,
+                    kind="系统公告",
+                    title="别人通知",
+                    description="不该被改",
+                    occurred_at=now,
+                ),
+                AuditLog(
+                    actor_user_id=sadmin.id,
+                    actor_name=sadmin.name,
+                    action="settings.update",
+                    object_type="settings",
+                    object_id="1",
+                    result="success",
+                    request_id="req-sa",
+                    ip="10.0.0.1",
+                    detail={"k": 1},
+                ),
+                AuditLog(
+                    actor_user_id=admin.id,
+                    actor_name=admin.name,
+                    action="news.create",
+                    object_type="news",
+                    object_id="2",
+                    result="success",
+                    request_id="req-ad",
+                    ip="10.0.0.2",
+                    detail={"k": 2},
+                ),
+            ]
+        )
+        await s.commit()
+
+    # 普通 admin 只能看自己的操作日志；read-all 空列表标记自己全部未读
+    ad_headers = await login_as(client, redis_helper, cfg, admin)
+    logs_ad = await client.get("/api/v1/operation-logs", headers=ad_headers)
+    assert logs_ad.status_code == 200
+    assert logs_ad.json()["data"]["total"] == 1
+    assert logs_ad.json()["data"]["items"][0]["action"] == "news.create"
+
+    read_all = await client.post("/api/v1/messages/read-all", headers=ad_headers, json={})
+    assert read_all.status_code == 200
+    assert all(m["read"] is True for m in read_all.json()["data"]["items"])
+
+    # super_admin 可看全站操作日志，且自己通知未被影响
+    sa_headers = await login_as(client, redis_helper, cfg, sadmin)
+    logs_sa = await client.get("/api/v1/operation-logs", headers=sa_headers)
+    assert logs_sa.status_code == 200
+    assert logs_sa.json()["data"]["total"] >= 2
+
+    sa_msgs = await client.get("/api/v1/messages", headers=sa_headers)
+    assert sa_msgs.status_code == 200
+    assert sa_msgs.json()["data"]["unread"] == 1
+
+
+async def test_web_host_bootstrap_dotfiles_and_healthz(
+    portal_client: PortalClientTuple,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+
+    # 未登录 bootstrap 返回 401，点文件 .vite 返回 404，健康检查 200
+    assert (await client.get("/api/v1/frontend-bootstrap")).status_code == 401
+    assert (await client.get("/frontend-assets/.vite/manifest.json")).status_code == 404
+    assert (await client.get("/frontend-assets/assets/app.js")).status_code == 200
+    assert (await client.get("/news/999999")).status_code == 404
+    assert (await client.get("/healthz")).status_code == 200
+
+    async with factory() as s:
+        u = User(employee_no="W01", name="门户用户", role_code="researcher", status="active")
+        s.add(u)
+        await s.commit()
+    headers = await login_as(client, redis_helper, cfg, u)
+
+    boot = await client.get("/api/v1/frontend-bootstrap", headers=headers)
+    assert boot.status_code == 200
+    bdata = boot.json()["data"]
+    assert bdata["identity"]["id"] == bdata["data"]["person"]["id"]
+    for empty_key in ("people", "models", "compute_jobs", "datasets", "messages", "bills"):
+        assert bdata["data"][empty_key] == []
+    assert len(bdata["data"]["platforms"]) == 4
+
+    home = await client.get("/")
+    assert home.status_code == 200
+    assert "window.PORTAL_AUTH_USER=" in home.text
+    assert "DEMO-001" not in home.text

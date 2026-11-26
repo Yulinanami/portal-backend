@@ -1,0 +1,210 @@
+"""Step 4 验收测试：新闻状态机/栏目行锁/Volume魔数校验、中心概况及文档不可变元信息与导入导出。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from pathlib import Path
+
+from portal.db.models import User
+from tests.conftest import PortalClientTuple, login_as
+
+# 1x1 最小合法 PNG 字节流
+_VALID_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00"
+    b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+async def test_news_lifecycle_category_guard_and_volume_magic_assets(
+    portal_client: PortalClientTuple,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+
+    # 未登录读上下文返回 200 signed_in=False
+    ctx_anon = await client.get("/api/v1/news/context")
+    assert ctx_anon.status_code == 200
+    assert ctx_anon.json()["data"] == {"signed_in": False, "can_edit": False, "csrf_token": ""}
+
+    async with factory() as s:
+        admin = User(employee_no="N01", name="编辑管理员", role_code="admin", status="active")
+        s.add(admin)
+        await s.commit()
+    headers = await login_as(client, redis_helper, cfg, admin)
+
+    # 1. 二进制魔数校验：伪造 PNG 头必须拒之门外
+    fake_upload = await client.post(
+        "/api/v1/admin/news/assets",
+        headers=headers,
+        json={
+            "mime": "image/png",
+            "data_base64": base64.b64encode(b"NOT_A_REAL_PNG_FILE").decode("ascii"),
+        },
+    )
+    assert fake_upload.status_code == 400
+
+    # 合法 PNG 落入 Volume 目录且重复上传秒传去重
+    real_b64 = base64.b64encode(_VALID_PNG).decode("ascii")
+    up1 = await client.post(
+        "/api/v1/admin/news/assets",
+        headers=headers,
+        json={"mime": "image/png", "data_base64": real_b64},
+    )
+    assert up1.status_code == 200
+    asset_id = up1.json()["data"]["id"]
+    assert up1.json()["data"]["deduped"] is False
+
+    up2 = await client.post(
+        "/api/v1/admin/news/assets",
+        headers=headers,
+        json={"mime": "image/png", "data_base64": real_b64},
+    )
+    assert up2.status_code == 200 and up2.json()["data"]["deduped"] is True
+
+    # 读取静态图片：返回 ETag 并支持 304
+    img = await client.get(f"/api/v1/news/assets/{asset_id}")
+    assert img.status_code == 200 and img.content == _VALID_PNG
+    etag = img.headers["etag"]
+    img_304 = await client.get(f"/api/v1/news/assets/{asset_id}", headers={"If-None-Match": etag})
+    assert img_304.status_code == 304
+    pngs = await asyncio.to_thread(lambda: list(Path(cfg.news_assets_dir).rglob("*.png")))
+    assert len(pngs) == 1
+
+    # 2. 创建草稿、自动提取摘要（120字截断加…）、校验状态机 draft -> offline 被拒
+    long_body = "```python\ncode=1\n```\n| col |\n| --- |\n| x |\n\n# 标题\n" + ("农" * 130)
+    draft_resp = await client.post(
+        "/api/v1/admin/news",
+        headers=headers,
+        json={
+            "title": "农业智能体发布",
+            "category_code": "news",
+            "body_markdown": long_body,
+            "cover_asset_id": asset_id,
+            "status": "draft",
+        },
+    )
+    assert draft_resp.status_code == 200
+    article = draft_resp.json()["data"]
+    assert len(article["summary"]) == 121 and article["summary"].endswith("…")
+
+    # 缺 If-Match 报 428
+    no_etag = await client.patch(
+        f"/api/v1/admin/news/{article['id']}/status",
+        headers=headers,
+        json={"status": "published"},
+    )
+    assert no_etag.status_code == 428
+
+    # draft -> offline 报 400
+    bad_trans = await client.patch(
+        f"/api/v1/admin/news/{article['id']}/status",
+        headers={**headers, "If-Match": '"1"'},
+        json={"status": "offline"},
+    )
+    assert bad_trans.status_code == 400
+
+    # draft -> published 成功，公开可读
+    pub = await client.patch(
+        f"/api/v1/admin/news/{article['id']}/status",
+        headers={**headers, "If-Match": '"1"'},
+        json={"status": "published"},
+    )
+    assert pub.status_code == 200
+    pub_list = await client.get("/api/v1/news")
+    assert pub_list.status_code == 200 and pub_list.json()["data"]["total"] == 1
+
+    # 3. 最后一个可见栏目保护：隐藏 notice 可成功，再隐藏 news 必须 409
+    cats_resp = await client.get("/api/v1/admin/news/categories", headers=headers)
+    cats = cats_resp.json()["data"]["items"]
+    notice_cat = next(c for c in cats if c["code"] == "notice")
+    news_cat = next(c for c in cats if c["code"] == "news")
+
+    hide_notice = await client.put(
+        f"/api/v1/admin/news/categories/{notice_cat['id']}",
+        headers={**headers, "If-Match": f'"{notice_cat["row_version"]}"'},
+        json={"name": "通知", "sort_order": 20, "is_visible": 0},
+    )
+    assert hide_notice.status_code == 200
+
+    hide_last = await client.put(
+        f"/api/v1/admin/news/categories/{news_cat['id']}",
+        headers={**headers, "If-Match": f'"{news_cat["row_version"]}"'},
+        json={"name": "新闻", "sort_order": 10, "is_visible": 0},
+    )
+    assert hide_last.status_code == 409
+
+
+async def test_about_and_documents_immutability_and_export_import(
+    portal_client: PortalClientTuple,
+) -> None:
+    client, factory, cfg, redis_helper = portal_client
+
+    about = await client.get("/api/v1/about")
+    assert about.status_code == 200
+    assert "3.8 PFLOPS" in about.json()["data"]["intro_markdown"]
+    assert "孔德栋" in about.json()["data"]["org_markdown"]
+
+    async with factory() as s:
+        admin = User(employee_no="D01", name="文档员", role_code="admin", status="active")
+        s.add(admin)
+        await s.commit()
+    headers = await login_as(client, redis_helper, cfg, admin)
+
+    # PUT /about 乐观锁生效
+    upd_about = await client.put(
+        "/api/v1/admin/about",
+        headers={**headers, "If-Match": '"1"'},
+        json={"intro_markdown": "新版简介内容", "org_markdown": "新版架构"},
+    )
+    assert upd_about.status_code == 200
+    assert upd_about.json()["data"]["row_version"] == 2
+
+    # 创建文档 -> PUT 修改尝试改 title/module/kind 时保持不可变 -> export -> import 闭环
+    c_doc = await client.post(
+        "/api/v1/admin/documents",
+        headers=headers,
+        json={
+            "id": "model-api",
+            "module": "model",
+            "title": "模型接入指引",
+            "kind": "接入文档",
+            "markdown": "# v1",
+            "refs": "ref-1",
+        },
+    )
+    assert c_doc.status_code == 200
+
+    u_doc = await client.put(
+        "/api/v1/admin/documents/model-api",
+        headers={**headers, "If-Match": '"1"'},
+        json={
+            "id": "model-api",
+            "module": "compute",
+            "title": "试图篡改标题",
+            "kind": "操作指南",
+            "markdown": "# v2 内容",
+            "refs": "ref-2",
+        },
+    )
+    assert u_doc.status_code == 200
+    d_body = u_doc.json()["data"]
+    assert d_body["title"] == "模型接入指引"
+    assert d_body["module"] == "model"
+    assert d_body["kind"] == "接入文档"
+    assert d_body["markdown"] == "# v2 内容"
+
+    exp = await client.get("/api/v1/admin/documents/export", headers=headers)
+    assert exp.status_code == 200
+    exported = exp.json()
+    assert exported["schema_version"] == 1
+
+    # 原样导出修改后导入校验恢复成功
+    exported["documents"][0]["markdown"] = "# v3 导入恢复"
+    imp = await client.post(
+        "/api/v1/admin/documents/import",
+        headers={**headers, "If-Match": f'"{exported["library_revision"]}"'},
+        json=exported,
+    )
+    assert imp.status_code == 200
+    assert imp.json()["data"]["documents"][0]["markdown"] == "# v3 导入恢复"

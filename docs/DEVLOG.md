@@ -6,7 +6,7 @@
 
 ## 1. 当前状态总览
 
-- **当前阶段**：已完成 **Step 3**（统一认证、Redis 滑动会话、OIDC/MSSO 与平台单点），正在推进 **Step 4：门户业务模块与前端宿主托管（`modules/*`）**
+- **当前阶段**：已完成 **Step 4**（人员与配置、新闻/Volume 图片、中心概况、文档库、个人中心及前端宿主），正在推进 **Step 5：五大外部平台异步适配层（`integrations/*`）**
 - **最近更新**：`2026-11-26`
 
 | 阶段 | 内容摘要 | 状态 | 对应依据 / 交付物 |
@@ -16,9 +16,8 @@
 | **Pre-Start** | 建立项目持久化提示词与可查询开发日志 | ✅ 已完成 | [AGENTS.md](../AGENTS.md)、`docs/DEVLOG.md` |
 | **Step 2** | 工程骨架（`pyproject.toml`、`uv`、`.env.example`、`core/*`、`db/models.py`、Alembic `0001`、`cli.py`） | ✅ 已完成 | `src/portal/core/*`、`src/portal/db/*`、`alembic/`、`tests/test_core_and_models.py` |
 | **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | ✅ 已完成 | `src/portal/auth/*`、`src/portal/main.py`、`tests/test_auth.py` |
-| **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | 🔄 进行中 | 见实施计划 Step 4 |
-| **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ⬜ 待开始 | 见实施计划 Step 4 |
-| **Step 5** | 五大外部平台异步适配层（`integrations/*`） | ⬜ 待开始 | 见实施计划 Step 5 |
+| **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ✅ 已完成 | `src/portal/modules/{config,users,news,about,documents,personal,web}/*` |
+| **Step 5** | 五大外部平台异步适配层（`integrations/*`） | 🔄 进行中 | 见实施计划 Step 5 |
 | **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | ⬜ 待开始 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
 | **Step 7** | 静态门禁、自动化测试套件与容器构建验收 | ⬜ 待开始 | `ruff`、`mypy`、`pytest`、`docker compose config` |
 
@@ -77,7 +76,23 @@
   - `uv run mypy src`：通过（27 source files，0 issues）。
   - `uv run pytest -v`：11 passed in 2.30s，0 warnings（覆盖 `/login`/`/start`/`/sso-assets/*`、本地管理员 CSRF 轮换 + 5 次失败限流 + PBKDF2 自动升级 + 审计 IP、`authz_revision` 会话踢出、OIDC PKCE + RS256 + `GETDEL` 防重放、S04 防合并本地账号、S06 改工号清除凭据、全平台 SSO 别名）。
 - **遗留与下一步**：
-  - 推进 **Step 4：门户自有业务模块与前端宿主托管（`modules/*`）**。
+  - 进入 **Step 5**。
+
+### `2026-11-26` — Step 4：门户自有业务模块与前端宿主（`modules/*`）
+- **完成项**：
+  - 实现 `src/portal/core/pagination.py`（复用统一分页校验与切片）及业务模块 `src/portal/modules/`：
+    - `config`：`/api/v1/platforms`、`/api/v1/admin/settings`（合并 DB + `.env` 运行配置，Redis `portal:config:snapshot` 缓存并在保存时主动清理 + 联动清除 `portal:oidc:*`）。
+    - `users`：`/api/v1/admin/people*`、`/api/v1/admin/roles`（禁止赋超管、最后可登录管理员守卫计入 `local_password` 与 SSO/OIDC 管理员、非权限资料修改保持 `authz_revision` 不变、改工号同事务清理 `user_platform_credentials`、解绑旧/演示身份）。
+    - `news`：公开栏目/文章/摘要提取/CST-UTC 转换 + 管理状态机（`draft -> offline` 回 400）+ 最后一个可见栏目加锁防删防隐藏 + Docker Volume 原生二进制魔数校验图片落盘去重与 `ETag`/`304` 协商缓存。
+    - `about` & `documents`：中心概况默认值与 `If-Match` 维护；文档库保留既有 `title`/`module`/`kind` 不可变与历史版本快照、`export`/`import` 无小体限阻塞恢复。
+    - `personal`：真实收件箱、`read-all` 全部未读批量置已读（F20）及确认后的 `super_admin` 查全站审计日志分页。
+    - `web`：`/`, `/v2.html`, `/news*`, `/about*`, `/healthz`, `/frontend-assets/*`（阻止 `.vite` 等隐藏点文件返回 404）与 `/api/v1/frontend-bootstrap`（真实身份 + DB 平台 + 空数组占位）。
+- **验证结果**：
+  - `uv run ruff check .`：通过（0 errors，含 `ASYNC240` 异步文件读取分离校验）。
+  - `uv run mypy src`：通过（48 source files，0 issues）。
+  - `uv run pytest -v`：17 passed in 3.34s，0 warnings。
+- **遗留与下一步**：
+  - 推进 **Step 5：五大外部平台异步适配层（`integrations/*`）**。
 
 ---
 
