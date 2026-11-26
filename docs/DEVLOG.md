@@ -6,7 +6,7 @@
 
 ## 1. 当前状态总览
 
-- **当前阶段**：已完成 **Step 2**（工程骨架、统一配置、核心基础设施、18 张表 ORM 与 Alembic 迁移），正在推进 **Step 3：统一认证、会话与平台单点登录（`auth/*`）**
+- **当前阶段**：已完成 **Step 3**（统一认证、Redis 滑动会话、OIDC/MSSO 与平台单点），正在推进 **Step 4：门户业务模块与前端宿主托管（`modules/*`）**
 - **最近更新**：`2026-11-26`
 
 | 阶段 | 内容摘要 | 状态 | 对应依据 / 交付物 |
@@ -15,7 +15,8 @@
 | **Step 1** | 编写总体架构、数据库设计、接口契约三大设计文档 | ✅ 已完成 | [01-总体架构](01-总体架构与技术方案.md) / [02-数据库](02-数据库设计与迁移方案.md) / [03-接口契约](03-接口契约与模块详细设计.md) |
 | **Pre-Start** | 建立项目持久化提示词与可查询开发日志 | ✅ 已完成 | [AGENTS.md](../AGENTS.md)、`docs/DEVLOG.md` |
 | **Step 2** | 工程骨架（`pyproject.toml`、`uv`、`.env.example`、`core/*`、`db/models.py`、Alembic `0001`、`cli.py`） | ✅ 已完成 | `src/portal/core/*`、`src/portal/db/*`、`alembic/`、`tests/test_core_and_models.py` |
-| **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | 🔄 进行中 | 见实施计划 Step 3 |
+| **Step 3** | 统一认证、会话与外部平台单点（`auth/*`） | ✅ 已完成 | `src/portal/auth/*`、`src/portal/main.py`、`tests/test_auth.py` |
+| **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | 🔄 进行中 | 见实施计划 Step 4 |
 | **Step 4** | 门户自有业务模块与前端宿主（`modules/*`） | ⬜ 待开始 | 见实施计划 Step 4 |
 | **Step 5** | 五大外部平台异步适配层（`integrations/*`） | ⬜ 待开始 | 见实施计划 Step 5 |
 | **Step 6** | 老库 ETL 数据迁移脚本与 Docker/Nginx 交付编排 | ⬜ 待开始 | `scripts/migrate_from_v1.py`、`Dockerfile`、`docker-compose.yml` |
@@ -64,7 +65,19 @@
   - `uv run pytest -v`：7 passed in 0.92s（覆盖配置校验、Fernet 与 PBKDF2→Argon2 升级、Redis 原子状态/锁/熔断、18 张表 MySQL DDL 编译、身份隔离约束、Bootstrap 幂等性及 Alembic `upgrade head` 全表核对）。
   - `uv run alembic upgrade head --sql`（MySQLImpl）：成功生成全套 18 张表及 `alembic_version` DDL。
 - **遗留与下一步**：
-  - 推进 **Step 3：统一认证、会话与平台单点登录（`auth/*`）**。
+  - 进入 **Step 4**。
+
+### `2026-11-26` — Step 3：统一认证、Redis 会话与外部平台单点（`auth/*`）
+- **完成项**：
+  - 实现 `src/portal/auth/`：`templates.py`（自包含登录页 `/start`、管理员登录页 `/admin-login`、错误页、平台确认页与 `/sso-assets/*`，彻底脱离旧 `src/portal/app.py`）、`oidc.py`（异步 `httpx` + Redis 缓存发现/JWKS + `joserfc` RS256 验签与 PKCE）、`msso.py`（异步 MSSO 兼容）、`sso_platforms.py`（结合 DB 动态配置构造 NewAPI/AIStation/Dify/Research/DataHub/SkillHub/MCPHub/Edu 单点入口）、`service.py`（`local_password` 隔离验证 + PBKDF2→Argon2 无感升级、`bind_sso_user` 身份强隔离与工号变更同事务撤销下游凭据 + 审计 IP 落库）、`session.py`（Redis 滑动空闲续期 + 绝对有效期 + `authz_revision` 实时校验 + Origin/CSRF 依赖）、`router.py` 与 `src/portal/main.py`（ASGI 工厂装配、`CorrelationIdMiddleware`、`slowapi`、全局异常处理）。
+  - 消除启动模块导入提前触发配置校验的隐患，并修复 `AISTATION_PORTAL_BASE` 空值默认优先级，避免覆盖单独配置的 `AISTATION_BASE`。
+  - 补全 `pyproject.toml` 显式依赖 `joserfc>=1.0.0`，并将全局响应改为 `orjson.dumps` 直接返回，消除 FastAPI/Authlib 弃用告警。
+- **验证结果**：
+  - `uv run ruff check .`：通过（0 errors）。
+  - `uv run mypy src`：通过（27 source files，0 issues）。
+  - `uv run pytest -v`：11 passed in 2.30s，0 warnings（覆盖 `/login`/`/start`/`/sso-assets/*`、本地管理员 CSRF 轮换 + 5 次失败限流 + PBKDF2 自动升级 + 审计 IP、`authz_revision` 会话踢出、OIDC PKCE + RS256 + `GETDEL` 防重放、S04 防合并本地账号、S06 改工号清除凭据、全平台 SSO 别名）。
+- **遗留与下一步**：
+  - 推进 **Step 4：门户自有业务模块与前端宿主托管（`modules/*`）**。
 
 ---
 

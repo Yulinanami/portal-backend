@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+import orjson
 from asgi_correlation_id import correlation_id
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import ORJSONResponse
 from redis.exceptions import RedisError
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -15,6 +15,20 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 def current_request_id() -> str:
     return correlation_id.get() or ""
+
+
+def _json_response(
+    content: dict[str, Any],
+    *,
+    status_code: int,
+    headers: dict[str, str],
+) -> Response:
+    return Response(
+        content=orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS),
+        status_code=status_code,
+        media_type="application/json",
+        headers=headers,
+    )
 
 
 def ok_response(
@@ -26,7 +40,7 @@ def ok_response(
     headers: dict[str, str] | None = None,
     etag_version: int | str | None = None,
     cache_control: str = "no-store",
-) -> ORJSONResponse:
+) -> Response:
     """构造对齐原门户契约的统一成功 JSON 响应。"""
     final_meta: dict[str, Any] = {
         "state": "ready",
@@ -52,7 +66,7 @@ def ok_response(
         "data": data,
         "meta": final_meta,
     }
-    return ORJSONResponse(content=body, status_code=status_code, headers=resp_headers)
+    return _json_response(body, status_code=status_code, headers=resp_headers)
 
 
 def error_response(
@@ -62,12 +76,12 @@ def error_response(
     status_code: int,
     data: Any = None,
     headers: dict[str, str] | None = None,
-) -> ORJSONResponse:
+) -> Response:
     resp_headers = {"Cache-Control": "no-store"}
     if headers:
         resp_headers.update(headers)
-    return ORJSONResponse(
-        content={
+    return _json_response(
+        {
             "code": code,
             "message": message,
             "request_id": current_request_id(),
@@ -83,7 +97,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     """为 FastAPI 实例注册全局统一异常处理器。"""
 
     @app.exception_handler(HTTPException)
-    async def handle_http_exception(_request: Request, exc: HTTPException) -> ORJSONResponse:
+    async def handle_http_exception(_request: Request, exc: HTTPException) -> Response:
         detail = exc.detail
         if isinstance(detail, dict):
             code = str(detail.get("code") or "REQUEST_FAILED")
@@ -104,7 +118,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
         _request: Request, exc: RequestValidationError
-    ) -> ORJSONResponse:
+    ) -> Response:
         errors = exc.errors()
         first_msg = errors[0].get("msg", "参数校验失败") if errors else "参数校验失败"
         return error_response(
@@ -114,7 +128,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(IntegrityError)
-    async def handle_integrity_error(_request: Request, _exc: IntegrityError) -> ORJSONResponse:
+    async def handle_integrity_error(_request: Request, _exc: IntegrityError) -> Response:
         return error_response(
             code="DATA_CONFLICT",
             message="数据唯一约束或关联状态冲突，请刷新后重试。",
@@ -124,7 +138,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(OperationalError)
     async def handle_db_operational_error(
         _request: Request, _exc: OperationalError
-    ) -> ORJSONResponse:
+    ) -> Response:
         return error_response(
             code="DATABASE_UNAVAILABLE",
             message="数据库服务暂时不可用，请稍后重试。",
@@ -132,7 +146,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RedisError)
-    async def handle_redis_error(_request: Request, _exc: RedisError) -> ORJSONResponse:
+    async def handle_redis_error(_request: Request, _exc: RedisError) -> Response:
         return error_response(
             code="DATABASE_UNAVAILABLE",
             message="缓存与会话服务暂时不可用，请稍后重试。",
@@ -140,7 +154,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RateLimitExceeded)
-    async def handle_rate_limit(_request: Request, _exc: RateLimitExceeded) -> ORJSONResponse:
+    async def handle_rate_limit(_request: Request, _exc: RateLimitExceeded) -> Response:
         return error_response(
             code="RATE_LIMITED",
             message="操作过于频繁，请稍后再试。",

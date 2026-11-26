@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     newapi_admin_login_url: str = ""
 
     # --- 算力服务（AIStation） ---
-    aistation_portal_base: str = "https://aist.ai.izaas.cn"
+    aistation_portal_base: str = ""
     aistation_base: str = "https://aist.ai.izaas.cn"
     aistation_api_base: str = "https://192.168.201.2:32002"
     aistation_svc_user: str = ""

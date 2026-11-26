@@ -5,9 +5,11 @@ from __future__ import annotations
 import ipaddress
 
 from fastapi import Request
+from limits.storage import storage_from_string
+from limits.strategies import STRATEGIES
 from slowapi import Limiter
 
-from portal.core.config import get_settings
+from portal.core.config import Settings, get_settings
 
 
 def extract_client_ip(request: Request) -> str:
@@ -34,14 +36,17 @@ def extract_client_ip(request: Request) -> str:
     return peer_host[:45]
 
 
-def create_limiter() -> Limiter:
-    settings = get_settings()
+def configure_limiter(settings: Settings) -> None:
+    """按实际生效环境配置 slowapi 存储后端（避免模块导入期提前校验配置）。"""
     storage_uri = "memory://" if settings.app_env == "test" else settings.redis_url
-    return Limiter(
-        key_func=extract_client_ip,
-        storage_uri=storage_uri,
-        key_prefix="portal:rl",
-    )
+    limiter._storage_uri = storage_uri  # noqa: SLF001
+    storage = storage_from_string(storage_uri)
+    limiter._storage = storage  # noqa: SLF001
+    limiter._limiter = STRATEGIES["fixed-window"](storage)  # noqa: SLF001
 
 
-limiter = create_limiter()
+limiter = Limiter(
+    key_func=extract_client_ip,
+    storage_uri="memory://",
+    key_prefix="portal:rl",
+)
