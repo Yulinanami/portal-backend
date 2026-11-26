@@ -174,6 +174,15 @@
 - **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed 全通过；fakeredis 并发验证 10 个并发请求仅回源 1 次、命中缓存 0 次回源、`refresh=1` 回源 1 次、TTL 过期后回源 1 次；容器重建后 `dashboard/model`、`agents/snapshot`、`research/overview`、`compute/overview` 均 200，无锁键残留与异常日志。
 - **遗留与下一步**：线上未直接统计上游调用次数（无计数器），collapse 行为以并发用例为准；下一批处理无工号时科研/数据的降级语义（#5），随后实现 `personal/records`（#4）。
 
+### `2026-11-27` — Step 13：修正科研/数据集成范围参数与无工号降级语义
+- **背景**：实测上游契约后发现 portal 从未向 `/integration/v1/*` 传 `user` 或 `scope=platform`，导致 `research/literature`、`data/statistics`、`data/activities`、`data/datasets` 一律返回 `400 USER_REQUIRED`，科研与数据分区对**所有账号**都是空数据，且错误被包装成「暂未连通」。
+- **完成项**：
+  - `integrations/research_data/service.py`：新增 `_integration_scope_params` / `_missing_employee_no`；`fetch_research_overview`、`fetch_data_statistics`、`fetch_data_catalog` 支持 `scope=platform` 时传 `scope=platform`、本人范围传 `user=院工号`；无工号且非平台范围时返回 `state="missing_employee_no"` 与明确文案，不再冒充上游故障；抽出 `_empty_data_statistics_payload` 消除重复结构；`_empty_research_payload` 支持 `missing_field`/`scope` 参数。
+  - `integrations/research_data/router.py`：`/api/v1/research/overview`、`/api/v1/dashboard/research`、`/api/v1/data/statistics` 接收并透传 `scope`，注入当前用户。
+- **配置/迁移/接口变更**：无表结构与环境变量变更；响应结构不变，仅 `state` 新增 `missing_employee_no` 取值、`_meta.scope` 按实际范围回显 `platform`。
+- **验证结果**：`ruff` / `mypy`（64 files）/ `pytest` 24 passed；真实上游直连验证——`research` 平台范围返回 `literature=8/compiled=4`、`data` 平台范围 `daily=7/events=50`、`catalog` 20 条；无工号返回 `missing_employee_no`；容器重建后线上接口 `dashboard/research`、`data/statistics`、`data/catalog` 均为 `ready` 真实数据。
+- **遗留与下一步**：`data/catalog` 的 `total` 仍为上游首批条数（未透传分页）；下一批实现 `personal/records`，其本人范围依赖真实院工号，验证需一个可用的 SSO 账号。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

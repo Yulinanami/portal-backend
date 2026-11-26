@@ -124,7 +124,13 @@ async def _fetch_integration_json(
         raise IntegrationUnavailableError(str(exc.detail)) from exc
 
 
-def _empty_research_payload(message: str, *, state: str = "not_connected") -> dict[str, Any]:
+def _empty_research_payload(
+    message: str,
+    *,
+    state: str = "not_connected",
+    missing_field: str = "research_token",
+    scope: str = "authorized",
+) -> dict[str, Any]:
     """始终提供有效东八区 as_of 日期及空数组，防止 ResearchPage.vue 日期解析崩溃。"""
     today = cst_today_str()
     return {
@@ -152,18 +158,34 @@ def _empty_research_payload(message: str, *, state: str = "not_connected") -> di
         "_meta": {
             "data_origin": "portal",
             "storage": "none",
-            "scope": "authorized",
+            "scope": scope,
             "state": state,
             "sources": ["research"],
-            "missing_fields": ["research_token"],
+            "missing_fields": [missing_field],
             "as_of": today,
         },
     }
 
 
+def _integration_scope_params(*, scope: str, user: User | None) -> dict[str, str] | None:
+    """上游 /integration/v1 的范围参数：平台范围传 scope=platform，本人范围传 user=工号。"""
+    if scope == "platform":
+        return {"scope": "platform"}
+    code = (user.employee_no or "").strip() if user is not None else ""
+    return {"user": code} if code else None
+
+
+def _missing_employee_no(*, scope: str, user: User | None) -> bool:
+    if scope == "platform":
+        return False
+    return not (user is not None and (user.employee_no or "").strip())
+
+
 async def fetch_research_overview(
     *,
     session: AsyncSession,
+    user: User | None,
+    scope: str,
     days: int,
     settings: Settings,
     redis_helper: RedisHelper,
@@ -174,7 +196,14 @@ async def fetch_research_overview(
     token = settings.research_token.strip()
     if not token:
         return _empty_research_payload("科研助手集成令牌尚未配置，当前展示空状态。")
+    if _missing_employee_no(scope=scope, user=user):
+        return _empty_research_payload(
+            "当前账号未绑定院工号，无法读取本人范围的科研数据。",
+            state="missing_employee_no",
+            missing_field="employee_no",
+        )
 
+    scope_params = _integration_scope_params(scope=scope, user=user)
     try:
         stats, listing = await asyncio.gather(
             _fetch_integration_json(
@@ -182,7 +211,7 @@ async def fetch_research_overview(
                 base_url=base,
                 token=token,
                 path="/integration/v1/research/statistics",
-                params=None,
+                params=dict(scope_params or {}),
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
@@ -192,7 +221,7 @@ async def fetch_research_overview(
                 base_url=base,
                 token=token,
                 path="/integration/v1/research/literature",
-                params={"limit": 100},
+                params={**(scope_params or {}), "limit": 100},
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
@@ -289,7 +318,7 @@ async def fetch_research_overview(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": "authorized",
+            "scope": "platform" if scope == "platform" else "authorized",
             "state": "ready",
             "sources": ["research"],
             "missing_fields": [],
@@ -298,9 +327,47 @@ async def fetch_research_overview(
     }
 
 
+def _empty_data_statistics_payload(
+    message: str,
+    *,
+    state: str = "not_connected",
+    missing_field: str = "datahub_token",
+    scope: str = "authorized",
+) -> dict[str, Any]:
+    today = cst_today_str()
+    return {
+        "current": None,
+        "daily": [],
+        "events": [],
+        "as_of": today,
+        "state": state,
+        "data_source": "not_connected",
+        "message": message,
+        "frontend": {
+            "snapshots": [],
+            "activities": [],
+            "type_distribution": {},
+            "top_by_files": [],
+            "storage_bytes": None,
+        },
+        "notes": [],
+        "_meta": {
+            "data_origin": "portal",
+            "storage": "none",
+            "scope": scope,
+            "state": state,
+            "sources": ["datahub"],
+            "missing_fields": [missing_field],
+            "as_of": today,
+        },
+    }
+
+
 async def fetch_data_statistics(
     *,
     session: AsyncSession,
+    user: User | None,
+    scope: str,
     days: int,
     settings: Settings,
     redis_helper: RedisHelper,
@@ -309,36 +376,19 @@ async def fetch_data_statistics(
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
     token = settings.datahub_token.strip()
-    today = cst_today_str()
 
     if not token:
-        return {
-            "current": None,
-            "daily": [],
-            "events": [],
-            "as_of": today,
-            "state": "not_connected",
-            "data_source": "not_connected",
-            "message": "数据加工平台集成令牌尚未配置，当前展示空状态。",
-            "frontend": {
-                "snapshots": [],
-                "activities": [],
-                "type_distribution": {},
-                "top_by_files": [],
-                "storage_bytes": None,
-            },
-            "notes": [],
-            "_meta": {
-                "data_origin": "portal",
-                "storage": "none",
-                "scope": "authorized",
-                "state": "not_connected",
-                "sources": ["datahub"],
-                "missing_fields": ["datahub_token"],
-                "as_of": today,
-            },
-        }
+        return _empty_data_statistics_payload(
+            "数据加工平台集成令牌尚未配置，当前展示空状态。"
+        )
+    if _missing_employee_no(scope=scope, user=user):
+        return _empty_data_statistics_payload(
+            "当前账号未绑定院工号，无法读取本人范围的数据加工统计。",
+            state="missing_employee_no",
+            missing_field="employee_no",
+        )
 
+    scope_params = _integration_scope_params(scope=scope, user=user)
     try:
         stats_res, acts_res = await asyncio.gather(
             _fetch_integration_json(
@@ -346,7 +396,7 @@ async def fetch_data_statistics(
                 base_url=base,
                 token=token,
                 path="/integration/v1/data/statistics",
-                params=None,
+                params=dict(scope_params or {}),
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
@@ -356,39 +406,17 @@ async def fetch_data_statistics(
                 base_url=base,
                 token=token,
                 path="/integration/v1/data/activities",
-                params={"limit": 50},
+                params={**(scope_params or {}), "limit": 50},
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
             ),
         )
     except IntegrationUnavailableError as exc:
-        return {
-            "current": None,
-            "daily": [],
-            "events": [],
-            "as_of": today,
-            "state": "not_connected",
-            "data_source": "not_connected",
-            "message": f"数据加工平台暂未连通：{exc}",
-            "frontend": {
-                "snapshots": [],
-                "activities": [],
-                "type_distribution": {},
-                "top_by_files": [],
-                "storage_bytes": None,
-            },
-            "notes": [],
-            "_meta": {
-                "data_origin": "portal",
-                "storage": "none",
-                "scope": "authorized",
-                "state": "not_connected",
-                "sources": ["datahub"],
-                "missing_fields": ["datahub_unavailable"],
-                "as_of": today,
-            },
-        }
+        return _empty_data_statistics_payload(
+            f"数据加工平台暂未连通：{exc}",
+            missing_field="datahub_unavailable",
+        )
 
     daily = [
         {
@@ -436,7 +464,7 @@ async def fetch_data_statistics(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": "authorized",
+            "scope": "platform" if scope == "platform" else "authorized",
             "state": "ready",
             "sources": ["datahub"],
             "missing_fields": [],
@@ -463,14 +491,21 @@ async def fetch_data_catalog(
         paged["message"] = "数据加工平台集成令牌尚未配置，当前无数据集记录。"
         return paged
 
-    user_code = "" if params.get("scope") == "platform" else (user.employee_no or "")
+    platform_scope = params.get("scope") == "platform"
+    user_code = (user.employee_no or "").strip()
+    if not platform_scope and not user_code:
+        paged = slice_page([], page=params.get("page", 1), page_size=params.get("page_size", 20))
+        paged["state"] = "missing_employee_no"
+        paged["message"] = "当前账号未绑定院工号，无法读取本人范围的数据集目录。"
+        return paged
+    query = {"scope": "platform"} if platform_scope else {"user": user_code}
     try:
         res = await _fetch_integration_json(
             kind="data",
             base_url=base,
             token=token,
             path="/integration/v1/data/datasets",
-            params={"user": user_code} if user_code else None,
+            params=query,
             settings=settings,
             redis_helper=redis_helper,
             bypass_cache=bypass_cache,

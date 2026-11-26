@@ -25,14 +25,17 @@ def _requested_days(days: int = 30) -> int:
 @router.get("/api/v1/dashboard/research")
 async def research_overview(
     request: Request,
-    _auth: CurrentUser,
+    auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     days: int = 30,
+    scope: str = "",
 ) -> Response:
     res = await fetch_research_overview(
         session=db,
+        user=auth.user,
+        scope=scope.strip(),
         days=_requested_days(days),
         settings=settings,
         redis_helper=redis_helper,
@@ -44,14 +47,17 @@ async def research_overview(
 @router.get("/api/v1/data/statistics")
 async def data_statistics(
     request: Request,
-    _auth: CurrentUser,
+    auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     days: int = 30,
+    scope: str = "",
 ) -> Response:
     res = await fetch_data_statistics(
         session=db,
+        user=auth.user,
+        scope=scope.strip(),
         days=_requested_days(days),
         settings=settings,
         redis_helper=redis_helper,
