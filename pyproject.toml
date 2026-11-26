@@ -39,7 +39,7 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "aiosqlite>=0.20.0",
-    "fakeredis>=2.25.0",
+    "fakeredis[lua]>=2.25.0",
     "ruff>=0.7.0",
     "mypy>=1.13.0",
 ]

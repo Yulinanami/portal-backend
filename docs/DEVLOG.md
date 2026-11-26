@@ -147,6 +147,12 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（64 source files）；`uv run pytest -q` 24 passed。
 - **遗留与下一步**：共享连接池仅在生产 lifespan 生效，需重建镜像后实测；第二批计划用 `redis.asyncio.lock.Lock` 替换手写分布式锁，第三批用 Authlib 替换手写 OIDC 客户端。
 
+### `2026-11-27` — Step 9：分布式锁改用 redis-py 原生 Lock
+- **完成项**：`core/redis.py` 的 `distributed_lock` 改用 `redis.asyncio.lock.Lock`（`timeout` / `blocking_timeout` / `thread_local=False` / `raise_on_release_error=False`），移除手写 `SET NX` 轮询、Lua 释放脚本、FakeRedis 兼容分支及 3 个不再使用的导入；dev 依赖调整为 `fakeredis[lua]`（`lupa==2.8`），使测试环境的 `Lock.release()` 可执行 Lua。
+- **配置/迁移/接口变更**：无 HTTP 契约、表结构或环境变量变更；`distributed_lock` 的调用签名与「未取到锁返回 `False`」语义保持不变。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（64 source files）；`uv run pytest -q` 24 passed；容器重建后 `/api/v1/model/overview`、`/api/v1/agents/snapshot`、`/api/aistation/health` 均正常，`portal:lock:*` 无键残留。
+- **遗留与下一步**：第三批计划用 Authlib 替换手写 OIDC 客户端，需同步重写 OIDC 测试中的 mock。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

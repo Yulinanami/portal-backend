@@ -2,26 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import secrets
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import orjson
 import redis.asyncio as aioredis
-from redis.exceptions import RedisError, ResponseError
+from redis.exceptions import RedisError
 
 from portal.core.config import Settings, get_settings
-
-_RELEASE_LOCK_LUA = """
-if redis.call("get", KEYS[1]) == ARGV[1] then
-    return redis.call("del", KEYS[1])
-else
-    return 0
-end
-"""
 
 _redis_client: aioredis.Redis | None = None
 
@@ -104,29 +93,20 @@ class RedisHelper:
         ttl_seconds: int = 20,
         wait_timeout: float = 5.0,
     ) -> AsyncIterator[bool]:
-        """基于 SET NX EX + Lua token 释放的轻量分布式锁。"""
-        token = secrets.token_urlsafe(16)
-        deadline = time.monotonic() + wait_timeout
-        acquired = False
-        while True:
-            if await self.client.set(key, token, ex=ttl_seconds, nx=True):
-                acquired = True
-                break
-            if time.monotonic() >= deadline:
-                break
-            await asyncio.sleep(0.05)
+        """基于 redis-py `Lock` 的分布式锁；未取到锁时以 `False` 降级，不阻塞调用方。"""
+        lock = self.client.lock(
+            key,
+            timeout=ttl_seconds,
+            blocking_timeout=wait_timeout,
+            thread_local=False,
+            raise_on_release_error=False,
+        )
+        acquired = bool(await lock.acquire())
         try:
             yield acquired
         finally:
             if acquired:
-                try:
-                    await self.client.eval(_RELEASE_LOCK_LUA, 1, key, token)
-                except ResponseError:
-                    # Pure-Python FakeRedis without lupa lacks Lua eval; safe fallback for tests.
-                    if await self.client.get(key) == token:
-                        await self.client.delete(key)
-                except RedisError:
-                    pass
+                await lock.release()
 
     async def is_breaker_open(self, system: str) -> bool:
         try:
