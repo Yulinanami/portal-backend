@@ -14,8 +14,15 @@ from portal.auth.session import (
     CurrentWriteAdmin,
     DBSession,
     OptionalAuth,
+    public_context,
 )
-from portal.core.responses import current_request_id, ok_response
+from portal.core.responses import (
+    LONG_CACHE,
+    PUBLIC_META,
+    SHORT_CACHE,
+    current_request_id,
+    ok_response,
+)
 from portal.core.security import parse_if_match
 from portal.modules.news.schemas import (
     NewsArticleIn,
@@ -41,11 +48,6 @@ from portal.modules.news.service import (
 
 router = APIRouter()
 
-SHORT_CACHE = "public, max-age=60"
-LONG_CACHE = "public, max-age=31536000, immutable"
-PUBLIC_META = {"scope": "public", "source": "portal"}
-
-
 def _parse_news_id(value: str) -> int:
     if not value.isdigit():
         raise HTTPException(404, "这条新闻不存在或已下线。")
@@ -54,20 +56,7 @@ def _parse_news_id(value: str) -> int:
 
 @router.get("/api/v1/news/context")
 async def news_context(auth: OptionalAuth) -> Response:
-    if auth is None:
-        return ok_response(
-            {"signed_in": False, "can_edit": False, "csrf_token": ""},
-            meta=PUBLIC_META,
-        )
-    is_admin = auth.user.role_code in ("admin", "super_admin")
-    return ok_response(
-        {
-            "signed_in": True,
-            "can_edit": is_admin,
-            "csrf_token": str(auth.session.get("csrf_token") or "") if is_admin else "",
-        },
-        meta=PUBLIC_META,
-    )
+    return ok_response(public_context(auth), meta=PUBLIC_META)
 
 
 @router.get("/api/v1/news/categories")

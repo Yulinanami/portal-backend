@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
 
-from portal.auth.session import CurrentWriteAdmin, DBSession, OptionalAuth
-from portal.core.responses import current_request_id, ok_response
+from portal.auth.session import CurrentWriteAdmin, DBSession, OptionalAuth, public_context
+from portal.core.responses import PUBLIC_META, SHORT_CACHE, current_request_id, ok_response
 from portal.core.security import parse_if_match
 from portal.modules.about.schemas import AboutIn
 from portal.modules.about.service import get_public_about, save_about
-from portal.modules.news.router import PUBLIC_META, SHORT_CACHE
 
 router = APIRouter()
 
@@ -21,20 +20,7 @@ async def get_about(db: DBSession) -> Response:
 
 @router.get("/api/v1/about/context")
 async def about_context(auth: OptionalAuth) -> Response:
-    if auth is None:
-        return ok_response(
-            {"signed_in": False, "can_edit": False, "csrf_token": ""},
-            meta=PUBLIC_META,
-        )
-    is_admin = auth.user.role_code in ("admin", "super_admin")
-    return ok_response(
-        {
-            "signed_in": True,
-            "can_edit": is_admin,
-            "csrf_token": str(auth.session.get("csrf_token") or "") if is_admin else "",
-        },
-        meta=PUBLIC_META,
-    )
+    return ok_response(public_context(auth), meta=PUBLIC_META)
 
 
 @router.put("/api/v1/admin/about")

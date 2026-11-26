@@ -175,6 +175,18 @@ CurrentWriteUser = Annotated[AuthContext, Depends(require_write_user)]
 CurrentAdmin = Annotated[AuthContext, Depends(require_admin)]
 CurrentWriteAdmin = Annotated[AuthContext, Depends(require_write_admin)]
 CurrentSuperAdmin = Annotated[AuthContext, Depends(require_super_admin)]
+def public_context(auth: AuthContext | None) -> dict[str, Any]:
+    """公开页面的上下文档位：未登录给只读占位，管理员附带 CSRF 令牌。"""
+    if auth is None:
+        return {"signed_in": False, "can_edit": False, "csrf_token": ""}
+    is_admin = auth.user.role_code in ("admin", "super_admin")
+    return {
+        "signed_in": True,
+        "can_edit": is_admin,
+        "csrf_token": str(auth.session.get("csrf_token") or "") if is_admin else "",
+    }
+
+
 OptionalAuth = Annotated[AuthContext | None, Depends(get_optional_auth_context)]
 DBSession = Annotated[AsyncSession, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_settings)]

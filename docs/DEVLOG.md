@@ -249,6 +249,16 @@
 - **复核后判定保留**（非反模式）：`newapi` 的 `site`/`calls` 与 `main.py` 的 `refresh` 各有一处成员判断，值来自 `dict`/`QueryParams` 而非模型，抽 helper 反而增加间接层，故保留并在此记录。
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；容器重建后 `days=15` 在三个看板接口仍返回 `400`，`days=30` 与 `/dashboard/model` 正常。
 
+### `2026-11-27` — Step 21：全仓反模式复扫（跨模块重复、错位工具函数）
+- **背景**：按 AST 扫描整个 `src/portal`（空转封装、跨模块重复函数体、重复常量、私有属性、服务层残留 `isinstance`、路由重复注册），不限于本次改动文件。
+- **扫描结论**：空转封装 0、重复常量 0、服务层残留类型判断 0、路由重复注册 0、私有属性仅 `core/limiter.py` 3 处（slowapi 存储切换，已按 §5.2 记录为既定例外）。
+- **完成项**：
+  1. `news/router.py` 与 `about/router.py` 的 `*_context` 处理器逻辑完全相同 → 新增 `auth.session.public_context(auth)`，两处各剩一行。
+  2. `about/router.py` 反向依赖 `news.router` 的 `PUBLIC_META`/`SHORT_CACHE` → 常量上收 `core/responses.py`，解除路由间互相引用。
+  3. `news/service.py` 的 `stamp_beijing` 与 `core/db.format_cst_date(..., with_time=True)` 实现重复（仅空值不同）→ 删除前者，`format_cst_date` 增加 `empty` 参数，news/about 统一调用。
+- **核实后保留**：`dify` 分页 `while True`（有 100 页上限与“分页未前进”检测）、`aistation.parse_sort_epoch` 多格式时间解析、`news`/`documents` 的业务标识正则、`web`/`about` 对 `news`/`config` 服务层的正常组合调用。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；重建后 `news/context`、`about/context` 在未登录与管理员两种状态返回一致，`about.updated_at` 仍为东八区 `YYYY-MM-DD HH:MM`。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

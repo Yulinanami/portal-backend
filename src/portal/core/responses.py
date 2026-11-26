@@ -93,6 +93,11 @@ def error_response(
     )
 
 
+SHORT_CACHE = "public, max-age=60"
+LONG_CACHE = "public, max-age=31536000, immutable"
+PUBLIC_META = {"scope": "public", "source": "portal"}
+
+
 def _format_validation_error(error: dict[str, Any]) -> str:
     """把 Pydantic 错误定位到具体字段，便于前端与排查直接看出是哪个参数。"""
     location = [

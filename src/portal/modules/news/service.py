@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
 from portal.core.crypto import sha256_bytes_hex
-from portal.core.db import CST, utcnow_naive
+from portal.core.db import format_cst_date, utcnow_naive
 from portal.core.security import assert_version
 from portal.db.models import NewsArticle, NewsAsset, NewsCategory, User
 
@@ -63,13 +63,6 @@ _MARKDOWN = MarkdownIt("commonmark").enable("table")
 
 def beijing_now() -> datetime:
     return utcnow_naive() + timedelta(hours=8)
-
-
-def stamp_beijing(value: datetime | None) -> str:
-    if value is None:
-        return ""
-    aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value
-    return aware.astimezone(CST).strftime("%Y-%m-%d %H:%M")
 
 
 def parse_cst_time(value: Any) -> datetime | None:
@@ -152,7 +145,7 @@ def _serialize_item(article: NewsArticle, cat: NewsCategory) -> dict[str, Any]:
         "category_code": cat.code,
         "category_name": cat.name,
         "pinned": int(article.pinned or 0),
-        "published_at": stamp_beijing(article.published_at),
+        "published_at": format_cst_date(article.published_at, with_time=True, empty=""),
         "cover": _cover_url(article.cover_asset_id),
         "author": article.author_name or "",
     }
@@ -164,7 +157,7 @@ def _serialize_admin_item(article: NewsArticle, cat: NewsCategory) -> dict[str, 
         {
             "status": article.status,
             "status_name": STATUS_NAMES.get(article.status, ""),
-            "updated_at": stamp_beijing(article.updated_at),
+            "updated_at": format_cst_date(article.updated_at, with_time=True, empty=""),
             "row_version": int(article.row_version),
             "cover_asset_id": int(article.cover_asset_id) if article.cover_asset_id else None,
         }
@@ -311,7 +304,7 @@ async def get_public_article(session: AsyncSession, news_id: int) -> dict[str, A
     art, cat = row
     data = _serialize_item(art, cat)
     data["body_markdown"] = art.body_markdown
-    data["updated_at"] = stamp_beijing(art.updated_at)
+    data["updated_at"] = format_cst_date(art.updated_at, with_time=True, empty="")
     return data
 
 
@@ -567,7 +560,7 @@ async def change_article_status(
     return {
         "id": int(art.id),
         "status": art.status,
-        "published_at": stamp_beijing(art.published_at),
+        "published_at": format_cst_date(art.published_at, with_time=True, empty=""),
         "row_version": int(art.row_version),
     }
 

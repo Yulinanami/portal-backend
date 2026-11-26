@@ -9,10 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
-from portal.core.db import utcnow_naive
+from portal.core.db import format_cst_date, utcnow_naive
 from portal.core.security import assert_version
 from portal.db.models import AboutPage, User
-from portal.modules.news.service import stamp_beijing
 
 MAX_INTRO_CHARS = 20_000
 MAX_ORG_CHARS = 50_000
@@ -22,7 +21,7 @@ def _serialize_about(row: AboutPage) -> dict[str, Any]:
     return {
         "intro_markdown": row.intro_markdown or "",
         "org_markdown": row.org_markdown or "",
-        "updated_at": stamp_beijing(row.updated_at),
+        "updated_at": format_cst_date(row.updated_at, with_time=True, empty=""),
         "row_version": int(row.row_version or 1),
     }
 

@@ -30,10 +30,15 @@ def cst_today_str() -> str:
     return datetime.now(CST).strftime("%Y-%m-%d")
 
 
-def format_cst_date(value: datetime | None, *, with_time: bool = False) -> str:
-    """将数据库 UTC 时间转为东八区展示字符串，空值返回 `—`。"""
+def format_cst_date(
+    value: datetime | None,
+    *,
+    with_time: bool = False,
+    empty: str = "—",
+) -> str:
+    """将数据库 UTC 时间转为东八区展示字符串，空值返回 `empty`。"""
     if value is None:
-        return "—"
+        return empty
     aware_utc = value.replace(tzinfo=UTC) if value.tzinfo is None else value
     cst_dt = aware_utc.astimezone(CST)
     return cst_dt.strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
