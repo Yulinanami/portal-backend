@@ -289,7 +289,10 @@ async def fetch_catalog(
         )
     ]
     paged = slice_page(filtered, page=page, page_size=page_size)
-    paged["truncated"] = bool(res.get("truncated"))
+    truncated = bool(res.get("truncated"))
+    paged["truncated"] = truncated
+    if truncated and not keyword and (not category or category == "全部"):
+        paged["total"] = res.get("total", paged["total"])
     return paged
 
 

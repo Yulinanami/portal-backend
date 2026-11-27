@@ -288,3 +288,201 @@ async def test_aistation_pagination_merge_dashboard_and_scope_guards(
     no_emp_hdrs = await login_as(client, redis_helper, cfg, no_emp)
     pers_deny = await client.get("/api/v1/personal/aistation", headers=no_emp_hdrs)
     assert pers_deny.status_code == 400
+
+
+async def test_aistation_fixes_utc_kind_collision_owner_f13_and_f15(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 S05 去姓名碰撞、F10 UTC Z 解析、F11 同 ID 区分类型、F13/F08 与 F15 降级。"""
+    import portal.integrations.aistation.client as ais_client_mod
+
+    client, factory, cfg, redis_helper = portal_client
+    cfg.aistation_svc_user = "svc-ais"
+    cfg.aistation_svc_password = "svc-password"
+    cfg.aistation_ppu_type = "A800"
+    monkeypatch.setattr(ais_client_mod, "MAX_PAGINATION_PAGES", 2)
+
+    async with factory() as s:
+        admin = User(employee_no="AD2", name="算力管2", role_code="admin", status="active")
+        member = User(employee_no="EMP-9", name="张伟", role_code="member", status="active")
+        s.add_all([admin, member])
+        await s.commit()
+
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        qs = parse_qs(parsed.query)
+        for k, v in (kwargs.get("params") or {}).items():
+            qs[str(k)] = [str(v)]
+        req = httpx.Request(method, str(url))
+
+        if parsed.path == "/api/idam/v1/security/secret":
+            return httpx.Response(
+                200, json={"flag": True, "resData": _SM2_BASE_POINT_HEX}, request=req
+            )
+        if parsed.path == "/api/idam/v1/login":
+            return httpx.Response(
+                200, json={"flag": True, "resData": {"token": "ais-tok-2"}}, request=req
+            )
+        if parsed.path == "/northbound/v1/user":
+            return httpx.Response(
+                200,
+                json={"flag": True, "resData": {"data": [{"userId": 909, "account": "EMP-9"}]}},
+                request=req,
+            )
+        if parsed.path == "/imonitor/v1/north-interface/node-info-latest":
+            return httpx.Response(200, json={"flag": True, "resData": []}, request=req)
+        if parsed.path == "/iresource/v1/node":
+            return httpx.Response(200, json={"flag": True, "resData": {"data": []}}, request=req)
+        if parsed.path.startswith("/imonitor/v1/cluster/current-usage-"):
+            return httpx.Response(200, json={"flag": True, "resData": {"ok": []}}, request=req)
+        if parsed.path == "/imonitor/v1/report/task-statistics-info":
+            return httpx.Response(
+                200,
+                json={
+                    "flag": True,
+                    "resData": {
+                        "total": 1,
+                        "data": [
+                            {
+                                "startTime": 1764201600000,
+                                "gpuHour": 8.0,
+                                "userGroupName": "组1",
+                            }
+                        ],
+                    },
+                },
+                request=req,
+            )
+        if parsed.path == "/iresource/v1/train/job-statistic-info":
+            return httpx.Response(500, json={"flag": False, "errMessage": "down"}, request=req)
+        if parsed.path == "/iresource/v1/train":
+            page = int((qs.get("page") or ["1"])[0])
+            batch = [
+                {
+                    "id": "dup-7" if (page == 1 and i == 0) else f"t-{page}-{i}",
+                    "name": f"Train-{page}-{i}",
+                    "status": "Running",
+                    "userName": "EMP-9",
+                    "createTime": "2026-11-26 11:00:00",
+                    "updateTime": "2026-11-26 11:00:00",
+                }
+                for i in range(100)
+            ]
+            return httpx.Response(
+                200, json={"flag": True, "resData": {"total": 300, "data": batch}}, request=req
+            )
+        if parsed.path == "/iresource/v1/work-platform/base":
+            return httpx.Response(
+                200,
+                json={
+                    "flag": True,
+                    "resData": {
+                        "total": 1,
+                        "data": [
+                            {
+                                "wpId": "dev-cst",
+                                "wpName": "Dev-CST",
+                                "status": "Running",
+                                "userName": "EMP-9",
+                                "createDateTime": "2026-11-26 12:00:00",
+                            }
+                        ],
+                    },
+                },
+                request=req,
+            )
+        if parsed.path == "/iresource/v1/workflows":
+            return httpx.Response(
+                200,
+                json={
+                    "flag": True,
+                    "resData": {
+                        "total": 1,
+                        "data": [
+                            {
+                                "id": "dup-7",
+                                "name": "Workflow-UTC",
+                                "status": "Succeeded",
+                                "userName": "EMP-9",
+                                "createTime": "2026-11-26T04:30:00Z",
+                            }
+                        ],
+                    },
+                },
+                request=req,
+            )
+        if parsed.path == "/appstore/v1/store/app_list":
+            return httpx.Response(
+                200,
+                json={
+                    "flag": True,
+                    "resData": {
+                        "total": 2,
+                        "data": [
+                            {
+                                "appId": "svc-mine",
+                                "appName": "我的服务",
+                                "userId": 909,
+                                "userName": "EMP-9",
+                            },
+                            {
+                                "appId": "svc-homonym",
+                                "appName": "同名别人服务",
+                                "userId": 888,
+                                "userName": "张伟",
+                            },
+                        ],
+                    },
+                },
+                request=req,
+            )
+        raise AssertionError(f"Unexpected URL: {method} {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    m_hdrs = await login_as(client, redis_helper, cfg, member)
+    # 1. F10: 2026-11-26T04:30:00Z (= CST 12:30) 必须排在 12:00 前面
+    jobs_res = await client.get("/api/v1/compute/jobs?page=1&page_size=5", headers=m_hdrs)
+    assert jobs_res.status_code == 200
+    assert jobs_res.json()["data"]["items"][0]["id"] == "dup-7"
+    assert jobs_res.json()["data"]["items"][0]["kind"] == "工作流"
+    assert jobs_res.json()["data"]["truncated"] is True
+
+    # 2. F11: 同 ID 跨类型按 kind 精准命中，不返回 400
+    wf_detail = await client.get("/api/v1/compute/jobs/dup-7?kind=workflow", headers=m_hdrs)
+    assert wf_detail.status_code == 200
+    assert wf_detail.json()["data"]["job"]["kind"] == "工作流"
+    bad_kind = await client.get("/api/v1/compute/jobs/dup-7?kind=development", headers=m_hdrs)
+    assert bad_kind.status_code == 400
+
+    # 3. S05: 推理服务不得仅凭 display name ("张伟") 匹配他人服务
+    svcs = await client.get("/api/v1/compute/services", headers=m_hdrs)
+    assert svcs.status_code == 200
+    assert [s["id"] for s in svcs.json()["data"]["items"]] == ["svc-mine"]
+
+    # 4. F13/F08 与 F15 (方案 A): 驾驶舱暴露子请求缺失与截断；部门排行诚实降级
+    a_hdrs = await login_as(client, redis_helper, cfg, admin)
+    dash = await client.get("/api/v1/dashboard/resources?days=7", headers=a_hdrs)
+    assert dash.status_code == 200
+    dash_missing = dash.json()["data"]["_meta"]["missing_fields"]
+    assert "training_summary" in dash_missing
+    assert "jobs_truncated" in dash_missing
+
+    dept_rank = await client.get("/api/v1/dashboard/rankings?scope=department", headers=a_hdrs)
+    assert dept_rank.status_code == 200
+    assert dept_rank.json()["data"]["items"] == []
+    assert "department_mapping" in dept_rank.json()["data"]["_meta"]["missing_fields"]
+
+    grp_rank = await client.get("/api/v1/dashboard/rankings?scope=group", headers=a_hdrs)
+    assert grp_rank.status_code == 200
+    assert grp_rank.json()["data"]["items"][0]["name"] == "组1"

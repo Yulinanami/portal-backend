@@ -38,16 +38,17 @@ def fmt_epoch_ms(value: Any) -> str:
 
 
 def parse_sort_epoch(value: Any) -> float:
-    """将毫秒时间戳或日期字符串统一转为 UTC 纪元秒用于跨类型排序。"""
+    """将毫秒时间戳或 ISO 日期字符串统一转为 UTC 纪元秒用于跨类型排序。"""
     if isinstance(value, (int, float)):
         return value / 1000.0 if value > 1e11 else float(value)
     if isinstance(value, str) and value.strip():
-        text = value.strip().replace("T", " ").rstrip("Z")
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-            try:
-                return datetime.strptime(text[:19], fmt).replace(tzinfo=CST).timestamp()
-            except ValueError:
-                continue
+        try:
+            moment = datetime.fromisoformat(value.strip())
+        except ValueError:
+            return 0.0
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=CST)
+        return moment.timestamp()
     return 0.0
 
 
@@ -240,9 +241,10 @@ class AsyncAIStationClient:
         page_size: int = 100,
         scope: str = "platform",
         post_body_mode: bool = False,
-    ) -> list[dict[str, Any]]:
-        """完整翻页拉取列表直到取完所有页（修复 F08/F09 首屏截断）。"""
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """完整翻页拉取列表，返回 `(items, truncated)`（修复 F08/F09 首屏截断）。"""
         collected: list[dict[str, Any]] = []
+        truncated = False
         for page in range(1, MAX_PAGINATION_PAGES + 1):
             if post_body_mode:
                 res = await self.cached_api(
@@ -263,7 +265,9 @@ class AsyncAIStationClient:
             total = res.get("total") if isinstance(res, dict) else None
             if len(batch) < page_size or (isinstance(total, int) and len(collected) >= total):
                 break
-        return collected
+            if page == MAX_PAGINATION_PAGES:
+                truncated = True
+        return collected, truncated
 
     async def resolve_user_id(self, account: str) -> Any | None:
         cleaned = account.strip()

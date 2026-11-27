@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -147,18 +148,31 @@ async def make_aistation_client(
     )
 
 
+@dataclass(slots=True)
+class _JobsBatch:
+    items: list[dict[str, Any]]
+    counts: dict[str, int]
+    failed_sources: list[str]
+    truncated: bool
+
+
 async def _fetch_all_jobs(
     client: AsyncAIStationClient,
     *,
     account: str | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """跨训练/开发/工作流全量续页拉取，并按时间倒序合并排序（修复 F08/F10）。"""
+) -> _JobsBatch:
+    """跨训练/开发/工作流全量续页拉取，按时间倒序合并并透传局部失败与截断状态。"""
     scope = f"u:{account}" if account else "platform"
     train_params: dict[str, Any] = {"statusFlag": 2}
     if account:
         uid = await client.resolve_user_id(account)
         if not uid:
-            return [], {"training": 0, "development": 0, "workflow": 0}
+            return _JobsBatch(
+                items=[],
+                counts={"training": 0, "development": 0, "workflow": 0},
+                failed_sources=[],
+                truncated=False,
+            )
         train_params["userId"] = uid
 
     results = await asyncio.gather(
@@ -170,6 +184,8 @@ async def _fetch_all_jobs(
 
     merged: list[dict[str, Any]] = []
     counts = {"training": 0, "development": 0, "workflow": 0}
+    failed_sources: list[str] = []
+    truncated = False
     ok_sources = 0
 
     for idx, (kind, count_key) in enumerate(
@@ -177,9 +193,13 @@ async def _fetch_all_jobs(
     ):
         res = results[idx]
         if isinstance(res, BaseException):
+            failed_sources.append(count_key)
             continue
         ok_sources += 1
-        for raw in res:
+        rows, src_truncated = res
+        if src_truncated:
+            truncated = True
+        for raw in rows:
             row = normalize_job_row(kind, raw)
             if account and kind != "训练作业" and str(row.get("owner") or "") != account:
                 continue
@@ -190,7 +210,12 @@ async def _fetch_all_jobs(
         raise AIStationError("AIStation 任务接口不可用")
 
     merged.sort(key=lambda item: float(item.get("_sort_ts") or 0.0), reverse=True)
-    return _strip_internal_sort(merged), counts
+    return _JobsBatch(
+        items=_strip_internal_sort(merged),
+        counts=counts,
+        failed_sources=failed_sources,
+        truncated=truncated,
+    )
 
 
 async def _fetch_metering_rows(
@@ -198,7 +223,7 @@ async def _fetch_metering_rows(
     *,
     days: int,
     account: str | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     """完整续页读取集群或个人计量流水（修复 F09）。"""
     end = int(time.time() * 1000)
     start = end - int(days) * 86400 * 1000
@@ -207,7 +232,7 @@ async def _fetch_metering_rows(
     if account:
         uid = await client.resolve_user_id(account)
         if not uid:
-            return []
+            return [], False
         params["userId"] = uid
     return await client.fetch_all_pages(
         "/imonitor/v1/report/task-statistics-info",
@@ -278,8 +303,8 @@ async def fetch_cluster_overview(client: AsyncAIStationClient) -> dict[str, Any]
 
 async def _fetch_daily_usage_series(
     client: AsyncAIStationClient, days: int
-) -> list[dict[str, Any]]:
-    rows = await _fetch_metering_rows(client, days=days)
+) -> tuple[list[dict[str, Any]], bool]:
+    rows, truncated = await _fetch_metering_rows(client, days=days)
     buckets: dict[str, dict[str, Any]] = {}
     for row in rows:
         day: str | None = None
@@ -296,18 +321,20 @@ async def _fetch_daily_usage_series(
         item = buckets.setdefault(day, {"date": day, "gpuHour": 0.0, "cpuHour": 0.0})
         item["gpuHour"] += _num(row.get("gpuHour"))
         item["cpuHour"] += _num(row.get("cpuHour"))
-    return [buckets[k] for k in sorted(buckets)]
+    return [buckets[k] for k in sorted(buckets)], truncated
 
 
-async def _fetch_rankings(client: AsyncAIStationClient, days: int) -> list[dict[str, Any]]:
-    rows = await _fetch_metering_rows(client, days=days)
+async def _fetch_rankings(
+    client: AsyncAIStationClient, days: int
+) -> tuple[list[dict[str, Any]], bool]:
+    rows, truncated = await _fetch_metering_rows(client, days=days)
     agg: dict[str, dict[str, Any]] = {}
     for r in rows:
         name = str(r.get("userGroupName") or r.get("userName") or "未分组")
         item = agg.setdefault(name, {"name": name, "gpuHour": 0.0, "cpuHour": 0.0})
         item["gpuHour"] += _num(r.get("gpuHour"))
         item["cpuHour"] += _num(r.get("cpuHour"))
-    return sorted(agg.values(), key=lambda x: -float(x["gpuHour"]))
+    return sorted(agg.values(), key=lambda x: -float(x["gpuHour"])), truncated
 
 
 async def fetch_dashboard_resources(
@@ -427,13 +454,16 @@ async def fetch_dashboard_resources(
         for key in ("allocation", "window", "average"):
             sections[key]["message"] = "未取到加速卡型号（card-model 不可用）"
 
+    extra_missing: list[str] = []
     try:
-        series = await _fetch_daily_usage_series(client, days)
+        series, perf_truncated = await _fetch_daily_usage_series(client, days)
         sections["performance"] = (
             {"state": "ready", "data": series}
             if series
             else {"state": "empty", "data": [], "message": f"平台近 {days} 天无计量记录"}
         )
+        if perf_truncated:
+            extra_missing.append("performance_truncated")
     except AIStationError as exc:
         sections["performance"]["message"] = str(exc)
 
@@ -449,11 +479,14 @@ async def fetch_dashboard_resources(
     rankings_list: list[dict[str, Any]] = []
 
     try:
-        all_jobs, counts = await _fetch_all_jobs(client)
-        job_items = all_jobs[:20]
-        job_counts.update(counts)
+        jobs_batch = await _fetch_all_jobs(client)
+        job_items = jobs_batch.items[:20]
+        job_counts.update(jobs_batch.counts)
+        extra_missing.extend(f"jobs.{src}" for src in jobs_batch.failed_sources)
+        if jobs_batch.truncated:
+            extra_missing.append("jobs_truncated")
     except AIStationError:
-        pass
+        extra_missing.append("jobs")
 
     try:
         stats_raw = await client.cached_api("/iresource/v1/train/job-statistic-info") or {}
@@ -465,18 +498,23 @@ async def fetch_dashboard_resources(
             "cpuNum": stats_raw.get("cpuNum", 0),
         }
     except AIStationError:
-        pass
+        extra_missing.append("training_summary")
 
     try:
-        rankings_list = await _fetch_rankings(client, days)
+        rankings_list, rank_truncated = await _fetch_rankings(client, days)
+        if rank_truncated:
+            extra_missing.append("rankings_truncated")
     except AIStationError:
-        pass
+        extra_missing.append("rankings")
 
     missing = [k for k, v in sections.items() if (v or {}).get("state") == "not_connected"]
+    for field in extra_missing:
+        if field not in missing:
+            missing.append(field)
     message = (
         "数据来自 AIStation 实时接口（平台总览）。"
         if not missing
-        else f"AIStation 部分区块未取到数据：{'、'.join(missing)}"
+        else f"AIStation 部分区块未取到或截断：{'、'.join(missing)}"
     )
     dashboard = {
         "scope": "authorized",
@@ -518,17 +556,42 @@ async def fetch_dashboard_rankings(
         raise HTTPException(400, "days 只支持 7 或 30。")
     days = int(days_str)
 
+    if scope == "department":
+        return build_result_meta(
+            {
+                "items": [],
+                "total": 0,
+                "scope": scope,
+                "days": days,
+                "message": "AIStation 计量接口暂未返回部门维度，请切换至课题组视角查看排行。",
+            },
+            "aistation",
+            scope="authorized",
+            missing=["department_mapping"],
+        )
+
     client = await make_aistation_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
+    missing: list[str] = []
+    truncated = False
     try:
-        items = await _fetch_rankings(client, days)
+        items, truncated = await _fetch_rankings(client, days)
     except AIStationError:
         items = []
+        missing.append("rankings")
+    if not items and not missing:
+        missing.append("metering_data")
+    if truncated:
+        missing.append("rankings_truncated")
     msg = (
-        f"数据来自 AIStation 实时计量接口（按用户组聚合 {days} 天）。"
+        f"数据来自 AIStation 实时计量接口（按课题组聚合 {days} 天）。"
         if items
-        else f"AIStation 近 {days} 天无计量数据。"
+        else (
+            "AIStation 计量接口暂不可用。"
+            if "rankings" in missing
+            else f"AIStation 近 {days} 天无计量数据。"
+        )
     )
     return build_result_meta(
         {
@@ -536,11 +599,12 @@ async def fetch_dashboard_rankings(
             "total": len(items),
             "scope": scope,
             "days": days,
+            "truncated": truncated,
             "message": msg,
         },
         "aistation",
         scope="authorized",
-        missing=[] if items else ["metering_data"],
+        missing=missing,
     )
 
 
@@ -563,7 +627,11 @@ async def fetch_compute_overview(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
     try:
-        jobs, counts = await _fetch_all_jobs(client, account=account)
+        jobs_batch = await _fetch_all_jobs(client, account=account)
+        jobs, counts = jobs_batch.items, jobs_batch.counts
+        missing_ov: list[str] = [f"jobs.{src}" for src in jobs_batch.failed_sources]
+        if jobs_batch.truncated:
+            missing_ov.append("jobs_truncated")
         if account:
             active = [
                 r
@@ -609,6 +677,7 @@ async def fetch_compute_overview(
                 "jobs": jobs,
                 "message": message,
                 "scope": scope,
+                "truncated": jobs_batch.truncated,
                 "frontend": {
                     "compute_jobs": jobs,
                     "compute_services": [],
@@ -617,6 +686,7 @@ async def fetch_compute_overview(
             },
             "aistation",
             scope=scope,
+            missing=missing_ov,
         )
     except AIStationError as exc:
         return build_result_meta(
@@ -671,40 +741,65 @@ async def fetch_compute_jobs_or_services(
     missing: list[str] = []
     message = "数据来自 AIStation 实时接口。"
 
+    truncated = False
     if list_kind == "compute_jobs":
         try:
-            items, _ = await _fetch_all_jobs(client, account=account)
+            jobs_batch = await _fetch_all_jobs(client, account=account)
+            items = jobs_batch.items
+            truncated = jobs_batch.truncated
+            missing.extend(f"jobs.{src}" for src in jobs_batch.failed_sources)
+            if truncated:
+                missing.append("jobs_truncated")
         except AIStationError:
             items = []
             missing = ["aistation_unavailable"]
             message = "AIStation 暂不可用，未取到任务数据。"
     else:
         try:
-            raw_svcs = await client.fetch_all_pages(
+            raw_svcs, truncated = await client.fetch_all_pages(
                 "/appstore/v1/store/app_list",
                 post_body_mode=True,
                 page_size=50,
             )
-            items = [
-                {
-                    "id": str(r.get("appId") or r.get("id") or ""),
-                    "name": r.get("appName") or r.get("name") or "-",
-                    "model": r.get("appLabel") or "",
-                    "version": r.get("version") or "",
-                    "state": r.get("deploy") or r.get("status") or "",
-                    "replicas": r.get("replicas"),
-                    "cpu": r.get("cpu"),
-                    "gpu": r.get("gpu"),
-                    "engine": r.get("appType") or "",
-                    "entry_state": r.get("status") or "",
-                    "owner": r.get("userName") or "",
-                    "updated": fmt_epoch_ms(r.get("updateTime") or r.get("createTime")),
-                }
-                for r in raw_svcs
-            ]
-            if not is_super:
-                owners = {emp, user.name}
-                items = [row for row in items if str(row.get("owner") or "") in owners]
+            ai_uid: Any | None = None
+            if not is_super and any(
+                isinstance(r, dict) and r.get("userId") is not None for r in raw_svcs
+            ):
+                ai_uid = await client.resolve_user_id(emp)
+            for r in raw_svcs:
+                if not is_super:
+                    uid_match = (
+                        r.get("userId") is not None
+                        and ai_uid is not None
+                        and str(r.get("userId")) == str(ai_uid)
+                    )
+                    acct = str(
+                        r.get("account")
+                        or r.get("userAccount")
+                        or r.get("createUser")
+                        or r.get("userName")
+                        or ""
+                    ).strip()
+                    if not uid_match and acct != emp:
+                        continue
+                items.append(
+                    {
+                        "id": str(r.get("appId") or r.get("id") or ""),
+                        "name": r.get("appName") or r.get("name") or "-",
+                        "model": r.get("appLabel") or "",
+                        "version": r.get("version") or "",
+                        "state": r.get("deploy") or r.get("status") or "",
+                        "replicas": r.get("replicas"),
+                        "cpu": r.get("cpu"),
+                        "gpu": r.get("gpu"),
+                        "engine": r.get("appType") or "",
+                        "entry_state": r.get("status") or "",
+                        "owner": r.get("userName") or "",
+                        "updated": fmt_epoch_ms(r.get("updateTime") or r.get("createTime")),
+                    }
+                )
+            if truncated:
+                missing.append("services_truncated")
         except AIStationError as exc:
             if _classify_failure(exc) == "permission":
                 message = "推理服务接口当前账号无权限，暂无数据。"
@@ -726,6 +821,7 @@ async def fetch_compute_jobs_or_services(
     ]
     paged = slice_page(filtered, page=params.get("page", 1), page_size=params.get("page_size", 20))
     paged["message"] = message
+    paged["truncated"] = truncated
     paged["frontend"] = {"aistation": {"self_usage": {}}}
     return build_result_meta(
         paged,
@@ -749,8 +845,9 @@ async def fetch_compute_images(
     items: list[dict[str, Any]] = []
     missing: list[str] = []
     message = "数据来自 AIStation 实时接口。"
+    truncated = False
     try:
-        raw_imgs = await client.fetch_all_pages("/iresource/v1/images/all", page_size=50)
+        raw_imgs, truncated = await client.fetch_all_pages("/iresource/v1/images/all", page_size=50)
         items = [
             {
                 "id": str(r.get("id") or r.get("imageId") or ""),
@@ -761,6 +858,8 @@ async def fetch_compute_images(
             }
             for r in raw_imgs
         ]
+        if truncated:
+            missing.append("images_truncated")
     except AIStationError as exc:
         if _classify_failure(exc) == "permission":
             message = "AIStation 镜像接口当前账号无权限，暂无数据。"
@@ -778,6 +877,7 @@ async def fetch_compute_images(
         ]
     paged = slice_page(items, page=params.get("page", 1), page_size=params.get("page_size", 20))
     paged["message"] = message
+    paged["truncated"] = truncated
     return build_result_meta(paged, "aistation", scope="authorized", missing=missing)
 
 
@@ -801,17 +901,24 @@ async def fetch_compute_job_detail(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
     try:
-        jobs, _ = await _fetch_all_jobs(client, account=account)
+        jobs_batch = await _fetch_all_jobs(client, account=account)
+        jobs = jobs_batch.items
     except AIStationError as exc:
         raise HTTPException(503, f"AIStation 任务查询不可用：{exc}") from exc
 
-    row = next((j for j in jobs if str(j.get("id")) == str(job_id)), None)
+    kind_param = str(params.get("kind") or "")
+    kind_label = COMPUTE_KINDS.get(kind_param, kind_param)
+    if kind_label:
+        row = next(
+            (j for j in jobs if str(j.get("id")) == str(job_id) and j["kind"] == kind_label),
+            None,
+        )
+        if row is None and any(str(j.get("id")) == str(job_id) for j in jobs):
+            raise HTTPException(400, "任务类型与所查询任务不一致。")
+    else:
+        row = next((j for j in jobs if str(j.get("id")) == str(job_id)), None)
     if row is None:
         raise HTTPException(404, "任务不存在或不可访问。")
-
-    kind_param = str(params.get("kind") or "")
-    if kind_param and COMPUTE_KINDS.get(kind_param, kind_param) != row["kind"]:
-        raise HTTPException(400, "任务类型与所查询任务不一致。")
 
     if row["kind"] == "训练作业":
         detail = await client.job_detail(job_id)
@@ -981,8 +1088,14 @@ async def fetch_personal_aistation(
                 missing=["usage", "training", "development", "workflow", "inference"],
             )
 
-        jobs, counts = await _fetch_all_jobs(client, account=emp)
-        cost_rows = await _fetch_metering_rows(client, days=days, account=emp)
+        jobs_batch = await _fetch_all_jobs(client, account=emp)
+        jobs, counts = jobs_batch.items, jobs_batch.counts
+        cost_rows, meter_truncated = await _fetch_metering_rows(client, days=days, account=emp)
+        missing_pa = ["inference"] + [f"jobs.{s}" for s in jobs_batch.failed_sources]
+        if jobs_batch.truncated:
+            missing_pa.append("jobs_truncated")
+        if meter_truncated:
+            missing_pa.append("usage_truncated")
         usage = {
             "gpuHour": sum(_num(r.get("gpuHour")) for r in cost_rows),
             "cpuHour": sum(_num(r.get("cpuHour")) for r in cost_rows),
@@ -995,12 +1108,13 @@ async def fetch_personal_aistation(
                 "usage": usage,
                 "recent_records": jobs[:limit],
                 "limit": limit,
+                "truncated": jobs_batch.truncated or meter_truncated,
                 "message": "数据来自 AIStation 实时接口（管理员代查，按工号过滤）。",
                 "frontend": {"aistation": {"self_usage": {uid_str: usage}}},
             },
             "aistation",
             scope="self",
-            missing=["inference"],
+            missing=missing_pa,
         )
     except AIStationError as exc:
         usage = {
