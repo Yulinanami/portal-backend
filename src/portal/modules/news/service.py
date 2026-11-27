@@ -275,6 +275,16 @@ async def list_categories(
     return result
 
 
+def _public_article_clauses(now: datetime) -> tuple[Any, ...]:
+    """真正对公众可见的新闻过滤条件（已发布 + 发布时间已到 + 栏目可见）。"""
+    return (
+        NewsArticle.status == STATUS_PUBLISHED,
+        NewsArticle.published_at.is_not(None),
+        NewsArticle.published_at <= now,
+        NewsCategory.is_visible == 1,
+    )
+
+
 async def list_public_articles(
     session: AsyncSession,
     *,
@@ -285,12 +295,7 @@ async def list_public_articles(
     p = max(1, min(int(page), 500))
     s = max(1, min(int(page_size), 50))
     now = utcnow_naive()
-    base_cond = [
-        NewsArticle.status == STATUS_PUBLISHED,
-        NewsArticle.published_at.is_not(None),
-        NewsArticle.published_at <= now,
-        NewsCategory.is_visible == 1,
-    ]
+    base_cond: list[Any] = list(_public_article_clauses(now))
     if category:
         base_cond.append(NewsCategory.code == category)
 
@@ -343,13 +348,7 @@ async def get_public_article(session: AsyncSession, news_id: int) -> dict[str, A
         await session.execute(
             select(NewsArticle, NewsCategory)
             .join(NewsCategory, NewsCategory.id == NewsArticle.category_id)
-            .where(
-                NewsArticle.id == news_id,
-                NewsArticle.status == STATUS_PUBLISHED,
-                NewsArticle.published_at.is_not(None),
-                NewsArticle.published_at <= now,
-                NewsCategory.is_visible == 1,
-            )
+            .where(NewsArticle.id == news_id, *_public_article_clauses(now))
         )
     ).first()
     if row is None:
@@ -935,16 +934,20 @@ async def _is_asset_referenced(
     only_published: bool,
 ) -> bool:
     cover_stmt = select(NewsArticle.id).where(NewsArticle.cover_asset_id == asset_id)
-    if only_published:
-        cover_stmt = cover_stmt.where(NewsArticle.status == STATUS_PUBLISHED)
-    if (await session.scalar(cover_stmt.limit(1))) is not None:
-        return True
-
     body_stmt = select(NewsArticle.body_markdown).where(
         NewsArticle.body_markdown.contains(f"{_ASSET_PATH_PREFIX}{asset_id}")
     )
     if only_published:
-        body_stmt = body_stmt.where(NewsArticle.status == STATUS_PUBLISHED)
+        clauses = _public_article_clauses(utcnow_naive())
+        cover_stmt = cover_stmt.join(
+            NewsCategory, NewsCategory.id == NewsArticle.category_id
+        ).where(*clauses)
+        body_stmt = body_stmt.join(
+            NewsCategory, NewsCategory.id == NewsArticle.category_id
+        ).where(*clauses)
+    if (await session.scalar(cover_stmt.limit(1))) is not None:
+        return True
+
     bodies = (await session.scalars(body_stmt)).all()
     return any(asset_id in extract_referenced_asset_ids(body) for body in bodies)
 

@@ -17,7 +17,6 @@ from portal.auth.session import (
     public_context,
 )
 from portal.core.responses import (
-    LONG_CACHE,
     PUBLIC_META,
     SHORT_CACHE,
     current_request_id,
@@ -99,7 +98,7 @@ async def serve_news_asset(
     if loaded is None:
         raise HTTPException(404, "图片不存在。")
     path, mime, sha256_digest, is_public_asset = loaded
-    cache_hdr = LONG_CACHE if is_public_asset else "private, no-store"
+    cache_hdr = SHORT_CACHE if is_public_asset else "private, no-store"
     etag = f'"{sha256_digest}"'
     if_none_match = request.headers.get("if-none-match", "").strip()
     if if_none_match == etag or if_none_match.strip('"') == sha256_digest:

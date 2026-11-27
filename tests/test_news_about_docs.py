@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from portal.core.db import CST
 from portal.db.models import User
 from tests.conftest import PortalClientTuple, login_as
 
@@ -158,10 +160,56 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
     ) as anon_client:
         pub_cover = await anon_client.get(f"/api/v1/news/assets/{asset_id}")
         assert pub_cover.status_code == 200
+        assert "immutable" not in pub_cover.headers["cache-control"]
+        assert "max-age=60" in pub_cover.headers["cache-control"]
         pub_body = await anon_client.get(f"/api/v1/news/assets/{body_asset_id}")
         assert pub_body.status_code == 200 and pub_body.content == body_png
 
-    # 3. 最后一个可见栏目保护：隐藏 notice 可成功，再隐藏 news 必须 409
+        # 定时发布与隐藏栏目的图片均不得提前对匿名用户公开（S09）
+        sched_png = _VALID_PNG + b"\x01"
+        up_sched = await client.post(
+            "/api/v1/admin/news/assets",
+            headers=headers,
+            json={"mime": "image/png", "data_base64": base64.b64encode(sched_png).decode("ascii")},
+        )
+        sched_asset_id = up_sched.json()["data"]["id"]
+        future_ts = (datetime.now(CST) + timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        sched_art = await client.post(
+            "/api/v1/admin/news",
+            headers=headers,
+            json={
+                "title": "定时新闻",
+                "category_code": "notice",
+                "body_markdown": f"![定时](/api/v1/news/assets/{sched_asset_id})",
+                "status": "published",
+                "published_at": future_ts,
+            },
+        )
+        assert sched_art.status_code == 200
+        assert (await anon_client.get(f"/api/v1/news/assets/{sched_asset_id}")).status_code == 404
+
+        vis_png = _VALID_PNG + b"\x02"
+        up_vis = await client.post(
+            "/api/v1/admin/news/assets",
+            headers=headers,
+            json={"mime": "image/png", "data_base64": base64.b64encode(vis_png).decode("ascii")},
+        )
+        vis_asset_id = up_vis.json()["data"]["id"]
+        vis_art = await client.post(
+            "/api/v1/admin/news",
+            headers=headers,
+            json={
+                "title": "隐藏栏目测试",
+                "category_code": "notice",
+                "body_markdown": "内容",
+                "cover_asset_id": vis_asset_id,
+                "status": "published",
+            },
+        )
+        assert vis_art.status_code == 200
+        assert (await anon_client.get(f"/api/v1/news/assets/{vis_asset_id}")).status_code == 200
+
+    # 3. 最后一个可见栏目保护：隐藏 notice 可成功（同时隐藏其引用图），再隐藏 news 必须 409
     cats_resp = await client.get("/api/v1/admin/news/categories", headers=headers)
     cats = cats_resp.json()["data"]["items"]
     notice_cat = next(c for c in cats if c["code"] == "notice")
@@ -173,6 +221,11 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
         json={"name": "通知", "sort_order": 20, "is_visible": 0},
     )
     assert hide_notice.status_code == 200
+    async with httpx.AsyncClient(
+        transport=client._transport,
+        base_url=str(client.base_url),
+    ) as anon_client:
+        assert (await anon_client.get(f"/api/v1/news/assets/{vis_asset_id}")).status_code == 404
 
     hide_last = await client.put(
         f"/api/v1/admin/news/categories/{news_cat['id']}",
