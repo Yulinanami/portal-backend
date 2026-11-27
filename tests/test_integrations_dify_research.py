@@ -236,6 +236,8 @@ async def test_research_and_datahub_configured_integration_endpoints(
         await s.commit()
 
     recorded_qs: list[tuple[str, dict[str, list[str]]]] = []
+    kp_fail = False
+    early_cov = False
     orig_request = httpx.AsyncClient.request
 
     async def fake_request(
@@ -256,23 +258,30 @@ async def test_research_and_datahub_configured_integration_endpoints(
         if parsed.netloc == "research.ai.izaas.cn":
             assert hdrs.get("authorization") == "Bearer res-tok"
             if parsed.path == "/integration/v1/research/statistics":
+                cov_date = "2026-11-16" if early_cov else "2026-11-25"
                 return httpx.Response(
                     200,
                     json={
-                        "meta": {"as_of": "2026-11-26"},
+                        "meta": {"as_of": "2026-11-26", "coverage_from": cov_date},
                         "overview": {
                             "literature": 12,
                             "compiled": 10,
-                            "knowledge_pages": 5,
+                            "knowledge_pages": 1,
                             "pending": 2,
                         },
                         "daily": [
                             {
+                                "date": "2026-11-25",
+                                "added": 10,
+                                "compiled": 9,
+                                "completed_tasks": {"chart": 2},
+                            },
+                            {
                                 "date": "2026-11-26",
-                                "added": 2,
-                                "compiled": 1,
-                                "completed_tasks": {"chart": 3},
-                            }
+                                "added": 12,
+                                "compiled": 10,
+                                "completed_tasks": {"chart": 5},
+                            },
                         ],
                     },
                     request=req,
@@ -293,7 +302,24 @@ async def test_research_and_datahub_configured_integration_endpoints(
                     },
                     request=req,
                 )
+            if parsed.path == "/integration/v1/research/knowledge-pages":
+                if kp_fail:
+                    return httpx.Response(404, json={"detail": "not found"}, request=req)
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "knowledge_page_id": "kp-1",
+                                "title": "稻瘟病专题",
+                                "literature_ids": ["p1"],
+                            }
+                        ]
+                    },
+                    request=req,
+                )
             if parsed.path == "/integration/v1/research/tasks":
+                assert hdrs.get("x-on-behalf-of")
                 return httpx.Response(
                     200,
                     json={
@@ -317,23 +343,45 @@ async def test_research_and_datahub_configured_integration_endpoints(
                 return httpx.Response(
                     200,
                     json={
-                        "meta": {"as_of": "2026-11-26"},
-                        "daily": [{"date": "2026-11-26", "datasets": 4, "files": 120}],
+                        "meta": {"as_of": "2026-11-26", "coverage_from": "2026-11-25"},
+                        "daily": [
+                            {"date": "2026-11-24", "datasets": 0, "files": 0},
+                            {"date": "2026-11-25", "datasets": 3, "files": 90},
+                            {"date": "2026-11-26", "datasets": 4, "files": 120},
+                        ],
                     },
                     request=req,
                 )
             if parsed.path == "/integration/v1/data/activities":
+                cur = (qs.get("cursor") or [""])[0]
+                if not cur:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "next_cursor": "p2",
+                            "items": [
+                                {
+                                    "kind": "dataset_update",
+                                    "occurred_at": "2026-11-26 10:00",
+                                    "title": "表型库更新",
+                                    "summary": "新增样本",
+                                }
+                            ],
+                        },
+                        request=req,
+                    )
                 return httpx.Response(
                     200,
                     json={
+                        "next_cursor": None,
                         "items": [
                             {
-                                "kind": "dataset_update",
-                                "occurred_at": "2026-11-26 10:00",
-                                "title": "表型库更新",
-                                "summary": "新增样本",
+                                "kind": "task_update",
+                                "occurred_at": "2026-11-25 10:00",
+                                "title": "标注批次完成",
+                                "summary": "共 5 条",
                             }
-                        ]
+                        ],
                     },
                     request=req,
                 )
@@ -377,7 +425,7 @@ async def test_research_and_datahub_configured_integration_endpoints(
     monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
 
     hdrs = await login_as(client, redis_helper, cfg, member)
-    # 非管理员禁止传 scope=platform（S03 / F30）
+    # 非管理员禁止传 scope=platform（S03 / F30）；非法 scope 返回 400
     for forbidden_url in (
         "/api/v1/research/overview?scope=platform",
         "/api/v1/dashboard/research?scope=platform",
@@ -388,44 +436,88 @@ async def test_research_and_datahub_configured_integration_endpoints(
     ):
         deny = await client.get(forbidden_url, headers=hdrs)
         assert deny.status_code == 403, forbidden_url
+    bad_scope = await client.get("/api/v1/research/overview?scope=bad", headers=hdrs)
+    assert bad_scope.status_code == 400
 
     r_ov = await client.get("/api/v1/research/overview?days=7", headers=hdrs)
     assert r_ov.status_code == 200
-    assert r_ov.json()["data"]["state"] == "ready"
-    assert r_ov.json()["data"]["overview"]["literature"] == 12
-    assert r_ov.json()["data"]["_meta"]["scope"] == "authorized"
+    r_data = r_ov.json()["data"]
+    assert r_data["state"] == "ready"
+    assert r_data["overview"]["literature"] == 12
+    assert r_data["coverage_from"] == "2026-11-25"
+    assert r_data["_meta"]["scope"] == "authorized"
+    # coverage_from 之前断线为 None；之后累计转日增量差分（12-10=2, 5-2=3）
+    snaps = {p["date"]: p for p in r_data["frontend"]["research_snapshots"]}
+    assert snaps["2026-11-24"]["added"] is None
+    assert snaps["2026-11-25"]["added"] == 10
+    assert snaps["2026-11-26"]["added"] == 2
+    assert snaps["2026-11-26"]["compiled"] == 1
+    assert r_data["frontend"]["knowledge_pages"][0]["id"] == "kp-1"
+    usage_last = [
+        u for u in r_data["frontend"]["research_usage"]
+        if u["date"] == "2026-11-26" and u["capability"] == "chart"
+    ][0]
+    assert usage_last["completed"] == 3
 
     d_stat = await client.get("/api/v1/data/statistics?days=7", headers=hdrs)
     assert d_stat.status_code == 200
-    assert d_stat.json()["data"]["state"] == "ready"
-    assert d_stat.json()["data"]["current"]["datasets"] == 4
+    ds_data = d_stat.json()["data"]
+    assert ds_data["state"] == "ready"
+    assert ds_data["coverage_from"] == "2026-11-25"
+    assert ds_data["daily"][0]["datasets"] is None
+    assert ds_data["current"]["datasets"] == 4
+    assert len(ds_data["events"]) == 2
 
     d_cat = await client.get("/api/v1/data/catalog", headers=hdrs)
     assert d_cat.status_code == 200
     assert d_cat.json()["data"]["items"][0]["name"] == "水稻表型库"
+    cat_reqs = [q for path, q in recorded_qs if path == "/integration/v1/data/datasets"]
+    assert cat_reqs[-1].get("status") == ["published"]
 
-    # super_admin 即使未绑定工号且未显式传 scope，也默认按 platform 查全站
+    # 本人办理记录与 personal/overview（research）始终走 scope=self + user=工号，owner 匹配本人 ID
+    m_rec = await client.get("/api/v1/personal/records?refresh=1", headers=hdrs)
+    assert m_rec.status_code == 200
+    assert m_rec.json()["data"]["scope"] == "self"
+    assert all(r["owner"] == str(member.id) for r in m_rec.json()["data"]["items"])
+    task_reqs = [q for path, q in recorded_qs if path.endswith("/tasks")]
+    assert task_reqs and all(
+        q.get("scope") == ["self"] and q.get("user") == ["EMP-R2"] for q in task_reqs
+    )
+
+    # super_admin（无工号）概览/目录默认走 platform；个人中心严格维持 self 口径（防 422）
     recorded_qs.clear()
+    early_cov = True
+    kp_fail = True
     sa_hdrs = await login_as(client, redis_helper, cfg, sadmin)
     sa_res = await client.get("/api/v1/research/overview?days=7&refresh=1", headers=sa_hdrs)
     assert sa_res.status_code == 200
     assert sa_res.json()["data"]["_meta"]["scope"] == "platform"
+    assert "knowledge_pages" in sa_res.json()["data"]["_meta"]["missing_fields"]
     sa_data = await client.get("/api/v1/data/statistics?days=7&refresh=1", headers=sa_hdrs)
     assert sa_data.status_code == 200
     assert sa_data.json()["data"]["_meta"]["scope"] == "platform"
+    sa_stat_qs = [q for path, q in recorded_qs if path.endswith("/statistics")]
+    assert all(q.get("scope") == ["platform"] and "from" in q and "to" in q for q in sa_stat_qs)
+    res_stat_qs = [q for path, q in recorded_qs if path == "/integration/v1/research/statistics"]
+    assert any(q.get("from") == ["2026-11-16"] for q in res_stat_qs)
+
+    recorded_qs.clear()
     sa_rec = await client.get("/api/v1/personal/records?refresh=1", headers=sa_hdrs)
     assert sa_rec.status_code == 200
-    assert sa_rec.json()["data"]["scope"] == "platform"
-    assert sa_rec.json()["data"]["total"] == 2
-    assert sa_rec.json()["data"]["truncated"] is False
-    assert all(r["owner"] != str(sadmin.id) for r in sa_rec.json()["data"]["items"])
+    assert sa_rec.json()["data"]["scope"] == "self"
+    assert sa_rec.json()["data"]["state"] == "missing_employee_no"
+    sa_plat = await client.get("/api/v1/personal/records?scope=platform", headers=sa_hdrs)
+    assert sa_plat.status_code == 400
+    sa_home = await client.get("/api/v1/personal/home?refresh=1", headers=sa_hdrs)
+    assert sa_home.status_code == 200
+    assert sa_home.json()["data"]["state"] == "missing_employee_no"
     sa_pers = await client.get("/api/v1/personal/overview?days=7&refresh=1", headers=sa_hdrs)
     assert sa_pers.status_code == 200
-    assert sa_pers.json()["data"]["actual_scope"] == "platform"
+    assert sa_pers.json()["data"]["actual_scope"] == "self"
     assert sa_pers.json()["data"]["newapi"]["scope"] == "platform"
-    assert sa_pers.json()["data"]["research"]["state"] == "ready"
-    assert sa_pers.json()["data"]["research"]["summary"]["records"] == 1
-    assert all(q.get("scope") == ["platform"] for _, q in recorded_qs)
+    assert sa_pers.json()["data"]["dify"]["scope"] == "authorized"
+    assert sa_pers.json()["data"]["research"]["state"] == "missing_employee_no"
+    assert not any(path.endswith("/tasks") for path, _ in recorded_qs)
 
 
 async def test_datahub_catalog_truncated_preserves_upstream_total(

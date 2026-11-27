@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from portal.core.redis import RedisHelper
 from portal.db.models import User
 from portal.integrations.base import (
     IntegrationUnavailableError,
+    cst_date_window,
     fetch_integration_json,
     fetch_integration_pages,
     format_upstream_minute,
@@ -60,6 +62,7 @@ def _empty_payload(
         "recent_literature": [],
         "capability_statistics": [],
         "capabilities": list(RESEARCH_CAPABILITIES),
+        "coverage_from": None,
         "frontend": {
             "research_papers": [],
             "knowledge_pages": [],
@@ -70,6 +73,7 @@ def _empty_payload(
                 for name in CAPABILITY_NAMES.values()
             ],
             "research_team_rankings": [],
+            "coverage_from": None,
         },
         "as_of": today,
         "state": state,
@@ -87,6 +91,108 @@ def _empty_payload(
     }
 
 
+def _daily_increments(stats: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """源端 daily 为截至当日累计；相邻差分还原日增量，首日按当日量计。"""
+    ordered: dict[str, dict[str, Any]] = {}
+    for row in sorted(stats.get("daily") or [], key=lambda r: str(r.get("date") or "")):
+        if not isinstance(row, dict):
+            continue
+        day = upstream_day(row.get("date"))
+        if day:
+            ordered[day] = row
+    increments: dict[str, dict[str, Any]] = {}
+    previous: dict[str, Any] | None = None
+    for day, row in ordered.items():
+        cur_tasks = row.get("completed_tasks") or {}
+        if previous is None:
+            increments[day] = {
+                "added": int(row.get("added") or 0),
+                "compiled": int(row.get("compiled") or 0),
+                "completed": {k: int(v or 0) for k, v in cur_tasks.items()},
+            }
+        else:
+            prev_tasks = previous.get("completed_tasks") or {}
+            increments[day] = {
+                "added": int(row.get("added") or 0) - int(previous.get("added") or 0),
+                "compiled": int(row.get("compiled") or 0) - int(previous.get("compiled") or 0),
+                "completed": {
+                    code: int(count or 0) - int(prev_tasks.get(code) or 0)
+                    for code, count in cur_tasks.items()
+                },
+            }
+        previous = row
+    return increments
+
+
+def _build_trend_series(
+    stats: dict[str, Any],
+    *,
+    dates: list[str],
+    coverage: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """生成带未接入断线（`None`）的日增量快照与能力使用序列。"""
+    increments = _daily_increments(stats)
+    snapshots: list[dict[str, Any]] = []
+    usage: list[dict[str, Any]] = []
+    for day in dates:
+        covered = not coverage or day >= coverage
+        point = increments.get(day) or {}
+        snapshots.append(
+            {
+                "date": day,
+                "added": int(point.get("added", 0)) if covered else None,
+                "compiled": int(point.get("compiled", 0)) if covered else None,
+            }
+        )
+        completed = point.get("completed") or {}
+        for code in CAPABILITY_NAMES:
+            usage.append(
+                {
+                    "date": day,
+                    "capability": code,
+                    "completed": int(completed.get(code) or 0) if covered else None,
+                }
+            )
+    return snapshots, usage
+
+
+async def _fetch_knowledge_pages(
+    *,
+    base: str,
+    token: str,
+    scope_params: dict[str, str] | None,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """读取知识页面；若上游暂未实现该接口则温和降级并标记缺失。"""
+    try:
+        res = await fetch_integration_pages(
+            system=SYSTEM,
+            base_url=base,
+            token=token,
+            path=f"{BASE_PATH}/knowledge-pages",
+            params=scope_params,
+            settings=settings,
+            redis_helper=redis_helper,
+            bypass_cache=bypass_cache,
+            page_size=200,
+            max_pages=5,
+        )
+    except IntegrationUnavailableError:
+        return [], True
+    items = [
+        {
+            "id": row.get("knowledge_page_id") or "",
+            "name": row.get("title") or "",
+            "papers": list(row.get("literature_ids") or []),
+        }
+        for row in (res.get("items") or [])
+        if isinstance(row, dict)
+    ]
+    return items, False
+
+
 async def fetch_overview(
     *,
     session: AsyncSession,
@@ -97,7 +203,7 @@ async def fetch_overview(
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
-    """科研助手概览：文献统计与文献列表并行读取，按范围参数区分平台/本人。"""
+    """科研助手概览：文献统计、文献与知识页并行读取，按范围区分平台/授权口径。"""
     resolved_scope = resolve_integration_scope(user, scope)
     resolved_label = scope_label(resolved_scope)
     endpoints = await resolve_runtime_endpoints(session, settings)
@@ -115,58 +221,66 @@ async def fetch_overview(
         )
 
     scope_params = scope_query(scope=resolved_scope, employee_no=employee_no)
+    start_str, end_str, _ = cst_date_window(days)
+    stat_params = {**(scope_params or {}), "from": start_str, "to": end_str}
     try:
-        stats, listing = await asyncio.gather(
+        stats, listing, (knowledge, pages_missing) = await asyncio.gather(
             fetch_integration_json(
                 system=SYSTEM,
                 base_url=base,
                 token=token,
                 path=f"{BASE_PATH}/statistics",
-                params=dict(scope_params or {}),
+                params=stat_params,
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
             ),
-            fetch_integration_json(
+            fetch_integration_pages(
                 system=SYSTEM,
                 base_url=base,
                 token=token,
                 path=f"{BASE_PATH}/literature",
-                params={**(scope_params or {}), "limit": 100},
+                params=scope_params,
+                settings=settings,
+                redis_helper=redis_helper,
+                bypass_cache=bypass_cache,
+                page_size=200,
+                max_pages=5,
+            ),
+            _fetch_knowledge_pages(
+                base=base,
+                token=token,
+                scope_params=scope_params,
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
             ),
         )
+        # 接入早于统计窗口时回溯全史区间，避免窗口首日把历史存量全记为当日新增。
+        coverage = upstream_day((stats.get("meta") or {}).get("coverage_from"))
+        if coverage and coverage < start_str:
+            stats = await fetch_integration_json(
+                system=SYSTEM,
+                base_url=base,
+                token=token,
+                path=f"{BASE_PATH}/statistics",
+                params={**(scope_params or {}), "from": coverage, "to": end_str},
+                settings=settings,
+                redis_helper=redis_helper,
+                bypass_cache=bypass_cache,
+            )
+            coverage = upstream_day((stats.get("meta") or {}).get("coverage_from")) or coverage
     except IntegrationUnavailableError as exc:
         return _empty_payload(f"科研助手暂未连通：{exc}", scope=resolved_label)
 
-    daily_rows = stats.get("daily") or []
-    snapshots = [
-        {
-            "date": row.get("date"),
-            "added": int(row.get("added") or 0),
-            "compiled": int(row.get("compiled") or 0),
-        }
-        for row in daily_rows
-        if isinstance(row, dict)
-    ]
-    if days:
-        snapshots = snapshots[-days:]
-
-    usage: list[dict[str, Any]] = []
-    for row in (daily_rows[-days:] if days else daily_rows):
-        if not isinstance(row, dict):
-            continue
-        completed = row.get("completed_tasks") or {}
-        for code in CAPABILITY_NAMES:
-            usage.append(
-                {
-                    "date": row.get("date"),
-                    "capability": code,
-                    "completed": int(completed.get(code) or 0),
-                }
-            )
+    as_of = upstream_day((stats.get("meta") or {}).get("as_of")) or cst_today_str()
+    end_day: date | None = None
+    try:
+        end_day = date.fromisoformat(as_of)
+    except ValueError:
+        end_day = None
+    _, _, calendar_days = cst_date_window(days, end_day=end_day)
+    snapshots, usage = _build_trend_series(stats, dates=calendar_days, coverage=coverage)
 
     totals = stats.get("processed_totals") or {}
     efficiency = [
@@ -201,7 +315,11 @@ async def fetch_overview(
         for key, value in (stats.get("source_distribution") or {}).items()
     }
     overview = stats.get("overview") or {}
-    as_of = upstream_day((stats.get("meta") or {}).get("as_of")) or cst_today_str()
+    missing_fields: list[str] = []
+    if pages_missing:
+        missing_fields.append("knowledge_pages")
+    if listing.get("truncated"):
+        missing_fields.append("literature_truncated")
     return {
         "overview": {
             "literature": int(overview.get("literature") or 0),
@@ -214,13 +332,15 @@ async def fetch_overview(
         "recent_literature": sorted(papers, key=lambda p: p["updated"], reverse=True)[:6],
         "capability_statistics": usage,
         "capabilities": list(RESEARCH_CAPABILITIES),
+        "coverage_from": coverage or None,
         "frontend": {
             "research_papers": papers,
-            "knowledge_pages": [],
+            "knowledge_pages": knowledge,
             "research_snapshots": snapshots,
             "research_usage": usage,
             "research_efficiency": efficiency,
             "research_team_rankings": [],
+            "coverage_from": coverage or None,
         },
         "as_of": as_of,
         "state": "ready",
@@ -229,9 +349,9 @@ async def fetch_overview(
             "data_origin": "api",
             "storage": "upstream",
             "scope": resolved_label,
-            "state": "ready",
+            "state": "partial" if missing_fields else "ready",
             "sources": ["research"],
-            "missing_fields": [],
+            "missing_fields": missing_fields,
             "as_of": as_of,
         },
     }
@@ -241,33 +361,29 @@ async def fetch_tasks(
     *,
     session: AsyncSession,
     user: User | None,
-    scope: str,
     settings: Settings,
     redis_helper: RedisHelper,
     owner_person_id: str,
     bypass_cache: bool = False,
     max_pages: int = 2,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """读取科研任务（按游标续页），返回 `(records, truncated)`；未配置令牌返回空列表。"""
-    resolved_scope = resolve_integration_scope(user, scope)
+    """读取本人科研任务（按游标续页），返回 `(records, truncated)`。"""
     token = settings.research_token.strip()
-    if not token:
+    emp = ((user.employee_no if user is not None else None) or "").strip()
+    if not token or not emp:
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("research") or settings.research_base
-    scope_params = scope_query(
-        scope=resolved_scope,
-        employee_no=user.employee_no if user is not None else None,
-    )
     res = await fetch_integration_pages(
         system=SYSTEM,
         base_url=base,
         token=token,
         path=f"{BASE_PATH}/tasks",
-        params=scope_params,
+        params={"scope": "self", "user": emp},
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bypass_cache,
+        extra_headers={"X-On-Behalf-Of": emp},
         max_pages=max_pages,
     )
 
@@ -280,11 +396,6 @@ async def fetch_tasks(
             continue
         capability = str(row.get("capability") or "")
         completed = row.get("first_succeeded_at") or row.get("first_completed_at")
-        row_owner = (
-            str(row.get("user") or row.get("owner") or "")
-            if resolved_scope == "platform"
-            else owner_person_id
-        )
         records.append(
             {
                 "id": task_id,
@@ -295,7 +406,7 @@ async def fetch_tasks(
                 "updated": format_upstream_minute(row.get("updated_at") or completed),
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),
-                "owner": row_owner,
+                "owner": owner_person_id,
             }
         )
     return records, bool(res.get("truncated"))

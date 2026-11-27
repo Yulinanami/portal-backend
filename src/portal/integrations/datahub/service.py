@@ -15,6 +15,7 @@ from portal.core.redis import RedisHelper
 from portal.db.models import User
 from portal.integrations.base import (
     IntegrationUnavailableError,
+    cst_date_window,
     cst_now_iso,
     fetch_integration_json,
     fetch_integration_pages,
@@ -68,6 +69,7 @@ def _empty_statistics_payload(
         "as_of": today,
         "state": state,
         "data_source": "not_connected",
+        "coverage_from": None,
         "message": message,
         "frontend": {
             "snapshots": [],
@@ -75,6 +77,7 @@ def _empty_statistics_payload(
             "type_distribution": {},
             "top_by_files": [],
             "storage_bytes": None,
+            "coverage_from": None,
         },
         "notes": [],
         "_meta": {
@@ -119,6 +122,7 @@ async def fetch_statistics(
         )
 
     scope_params = scope_query(scope=resolved_scope, employee_no=employee_no)
+    start_str, end_str, _ = cst_date_window(days)
     try:
         stats_res, acts_res = await asyncio.gather(
             fetch_integration_json(
@@ -126,20 +130,22 @@ async def fetch_statistics(
                 base_url=base,
                 token=token,
                 path=f"{BASE_PATH}/statistics",
-                params=dict(scope_params or {}),
+                params={**(scope_params or {}), "from": start_str, "to": end_str},
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
             ),
-            fetch_integration_json(
+            fetch_integration_pages(
                 system=SYSTEM,
                 base_url=base,
                 token=token,
                 path=f"{BASE_PATH}/activities",
-                params={**(scope_params or {}), "limit": 50},
+                params=scope_params,
                 settings=settings,
                 redis_helper=redis_helper,
                 bypass_cache=bypass_cache,
+                page_size=500,
+                max_pages=4,
             ),
         )
     except IntegrationUnavailableError as exc:
@@ -149,21 +155,31 @@ async def fetch_statistics(
             scope=resolved_label,
         )
 
-    daily = [
-        {
-            "date": row.get("date"),
-            "datasets": int(row.get("datasets") or 0),
-            "files": int(row.get("files") or 0),
-            "pending": int(row.get("pending") or 0),
-            "annotation": int(row.get("annotation") or 0),
-            "generation": int(row.get("generation") or 0),
-            "standard": int(row.get("standardized_datasets") or 0),
-        }
-        for row in (stats_res.get("daily") or [])
-        if isinstance(row, dict)
-    ]
+    meta = stats_res.get("meta") or {}
+    coverage = upstream_day(meta.get("coverage_from"))
+    ordered_daily = sorted(
+        (r for r in (stats_res.get("daily") or []) if isinstance(r, dict)),
+        key=lambda r: str(r.get("date") or ""),
+    )
     if days:
-        daily = daily[-days:]
+        ordered_daily = ordered_daily[-days:]
+    daily_fields = (
+        ("datasets", "datasets"),
+        ("files", "files"),
+        ("pending", "pending"),
+        ("annotation", "annotation"),
+        ("generation", "generation"),
+        ("standard", "standardized_datasets"),
+    )
+    daily: list[dict[str, Any]] = []
+    for row in ordered_daily:
+        day = upstream_day(row.get("date"))
+        covered = not coverage or not day or day >= coverage
+        point: dict[str, Any] = {"date": row.get("date")}
+        for key, src_key in daily_fields:
+            point[key] = int(row.get(src_key) or 0) if covered else None
+        daily.append(point)
+    current = next((row for row in reversed(daily) if row["files"] is not None), None)
 
     events = [
         {
@@ -176,12 +192,13 @@ async def fetch_statistics(
         if isinstance(row, dict)
     ]
 
-    meta = stats_res.get("meta") or {}
     as_of = upstream_day(meta.get("as_of")) or cst_now_iso()[:10]
+    missing_fields = ["activities_truncated"] if acts_res.get("truncated") else []
     return {
-        "current": daily[-1] if daily else None,
+        "current": current,
         "daily": daily,
         "events": events,
+        "coverage_from": coverage or None,
         "as_of": as_of,
         "state": "ready",
         "data_source": "integration",
@@ -191,15 +208,16 @@ async def fetch_statistics(
             "type_distribution": stats_res.get("type_distribution") or {},
             "top_by_files": stats_res.get("top_by_files") or [],
             "storage_bytes": stats_res.get("storage_bytes"),
+            "coverage_from": coverage or None,
         },
         "notes": meta.get("notes") or [],
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
             "scope": resolved_label,
-            "state": "ready",
+            "state": "partial" if missing_fields else "ready",
             "sources": ["datahub"],
-            "missing_fields": [],
+            "missing_fields": missing_fields,
             "as_of": as_of,
         },
     }
@@ -234,7 +252,9 @@ async def fetch_catalog(
         paged["message"] = "当前账号未绑定院工号，无法读取本人范围的数据集目录。"
         return paged
 
-    query = scope_query(scope=resolved_scope, employee_no=employee_no)
+    query = dict(scope_query(scope=resolved_scope, employee_no=employee_no) or {})
+    if resolved_scope != "platform":
+        query["status"] = "published"
     try:
         res = await fetch_integration_pages(
             system=SYSTEM,
@@ -301,30 +321,25 @@ async def fetch_tasks(
     *,
     session: AsyncSession,
     user: User | None,
-    scope: str,
     settings: Settings,
     redis_helper: RedisHelper,
     owner_person_id: str,
     bypass_cache: bool = False,
     max_pages: int = 3,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """读取数据加工任务（按游标续页），返回 `(records, truncated)`；未配置令牌返回空列表。"""
-    resolved_scope = resolve_integration_scope(user, scope)
+    """读取本人数据加工任务（按游标续页），返回 `(records, truncated)`。"""
     token = settings.datahub_token.strip()
-    if not token:
+    emp = ((user.employee_no if user is not None else None) or "").strip()
+    if not token or not emp:
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
-    scope_params = scope_query(
-        scope=resolved_scope,
-        employee_no=user.employee_no if user is not None else None,
-    )
     res = await fetch_integration_pages(
         system=SYSTEM,
         base_url=base,
         token=token,
         path=f"{BASE_PATH}/tasks",
-        params=scope_params,
+        params={"scope": "self", "user": emp},
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bypass_cache,
@@ -340,11 +355,6 @@ async def fetch_tasks(
             continue
         task_type = str(row.get("type") or "")
         completed = row.get("first_succeeded_at") or row.get("first_completed_at")
-        row_owner = (
-            str(row.get("user") or row.get("owner") or "")
-            if resolved_scope == "platform"
-            else owner_person_id
-        )
         records.append(
             {
                 "id": task_id,
@@ -355,7 +365,7 @@ async def fetch_tasks(
                 "updated": format_upstream_minute(row.get("updated_at") or completed),
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),
-                "owner": row_owner,
+                "owner": owner_person_id,
             }
         )
     return records, bool(res.get("truncated"))

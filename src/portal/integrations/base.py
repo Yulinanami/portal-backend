@@ -357,6 +357,9 @@ class IntegrationUnavailableError(RuntimeError):
     """上游集成接口未配置或调用失败（由调用方决定降级语义）。"""
 
 
+ALLOWED_INTEGRATION_SCOPES = frozenset({"", "authorized", "self", "platform"})
+
+
 async def fetch_integration_json(
     *,
     system: str,
@@ -367,6 +370,7 @@ async def fetch_integration_json(
     settings: Settings,
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """以 Bearer 令牌读取上游 `/integration/v1/*` JSON；失败统一抛集成不可用错误。"""
     cleaned_token = token.strip()
@@ -374,16 +378,18 @@ async def fetch_integration_json(
         raise IntegrationUnavailableError("集成令牌未配置。")
     cleaned_base = validate_base_url(base_url, system=system)
     cache = ScopedUpstreamCache(redis_helper, settings)
+    headers = {
+        **(extra_headers or {}),
+        "Authorization": f"Bearer {cleaned_token}",
+        "Accept": "application/json",
+    }
 
     async def _do_fetch() -> dict[str, Any]:
         try:
             resp = await async_http_request(
                 method="GET",
                 url=f"{cleaned_base}{path}",
-                headers={
-                    "Authorization": f"Bearer {cleaned_token}",
-                    "Accept": "application/json",
-                },
+                headers=headers,
                 params={k: v for k, v in (params or {}).items() if v not in (None, "")},
                 timeout_seconds=8.0,
             )
@@ -418,14 +424,26 @@ async def fetch_integration_json(
 
 
 def resolve_integration_scope(user: Any, raw_scope: str | None) -> str:
-    """校验并返回集成查询范围：非管理员禁传 platform；super_admin 缺省自动查全站。"""
+    """校验并返回概览/目录查询范围：非管理员禁传 platform；super_admin 缺省查全站。"""
     scope = (raw_scope or "").strip()
+    if scope not in ALLOWED_INTEGRATION_SCOPES:
+        raise HTTPException(400, "查询范围参数不正确。")
     role_code = getattr(user, "role_code", "")
     if scope == "platform" and role_code not in ("admin", "super_admin"):
         raise HTTPException(403, "仅管理员可以执行此操作。")
     if role_code == "super_admin" and not scope:
         return "platform"
-    return scope or "authorized"
+    return "platform" if scope == "platform" else "authorized"
+
+
+def cst_date_window(
+    days: int, *, end_day: date | None = None
+) -> tuple[str, str, list[str]]:
+    """生成含末日在内的近 `days` 个东八区自然日区间 `(start_iso, end_iso, date_strs)`。"""
+    end = end_day or datetime.now(CST).date()
+    start = end - timedelta(days=days - 1)
+    dates = [(end - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+    return start.isoformat(), end.isoformat(), dates
 
 
 def scope_query(*, scope: str, employee_no: str | None) -> dict[str, str] | None:
@@ -493,6 +511,7 @@ async def fetch_integration_pages(
     settings: Settings,
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
+    extra_headers: dict[str, str] | None = None,
     page_size: int = 100,
     max_pages: int = 5,
 ) -> dict[str, Any]:
@@ -517,6 +536,7 @@ async def fetch_integration_pages(
             settings=settings,
             redis_helper=redis_helper,
             bypass_cache=bypass_cache,
+            extra_headers=extra_headers,
         )
         batch = [row for row in (page.get("items") or []) if isinstance(row, dict)]
         collected.extend(batch)
