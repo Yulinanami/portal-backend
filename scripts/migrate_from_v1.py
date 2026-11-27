@@ -211,67 +211,63 @@ async def _migrate_org_and_users(
     cipher: TokenCipher,
     include_demo: bool,
     stats: MigrationStats,
-) -> tuple[set[int], set[int], set[int]]:
+) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
     now = utcnow_naive()
-    dept_ids: set[int] = set()
+    dept_id_map: dict[int, int] = {}
     for row in await _fetch_source_rows(source_engine, src_tables, "departments", order_by="id"):
         did = int(row["id"])
-        dept = await target.get(Department, did)
+        dept_code = _norm_str(row["code"])
+        dept = await target.scalar(select(Department).where(Department.code == dept_code))
         status_val = "disabled" if row.get("status") == "disabled" else "active"
         if dept is None:
-            dept = await target.scalar(
-                select(Department).where(Department.code == _norm_str(row["code"]))
-            )
-        if dept is None:
             dept = Department(
-                id=did,
-                code=_norm_str(row["code"]),
+                code=dept_code,
                 name=_norm_str(row["name"]),
                 status=status_val,
                 created_at=_coerce_dt(row.get("created_at"), fallback=now) or now,
                 updated_at=_coerce_dt(row.get("updated_at"), fallback=now) or now,
             )
+            if await target.get(Department, did) is None:
+                dept.id = did
             target.add(dept)
         else:
             dept.name = _norm_str(row["name"])
             dept.status = status_val
-        dept_ids.add(int(dept.id if dept.id is not None else did))
+        await target.flush()
+        dept_id_map[did] = int(dept.id)
         stats.departments += 1
-    await target.flush()
 
-    group_ids: set[int] = set()
+    group_id_map: dict[int, int] = {}
     for row in await _fetch_source_rows(
         source_engine, src_tables, "research_groups", order_by="id"
     ):
         gid = int(row["id"])
         raw_did = row.get("department_id")
-        did_val = int(raw_did) if raw_did is not None and int(raw_did) in dept_ids else None
-        grp = await target.get(ResearchGroup, gid)
+        did_val = dept_id_map.get(int(raw_did)) if raw_did is not None else None
+        grp_code = _norm_str(row["code"])
+        grp = await target.scalar(select(ResearchGroup).where(ResearchGroup.code == grp_code))
         status_val = "disabled" if row.get("status") == "disabled" else "active"
         if grp is None:
-            grp = await target.scalar(
-                select(ResearchGroup).where(ResearchGroup.code == _norm_str(row["code"]))
-            )
-        if grp is None:
             grp = ResearchGroup(
-                id=gid,
                 department_id=did_val,
-                code=_norm_str(row["code"]),
+                code=grp_code,
                 name=_norm_str(row["name"]),
                 status=status_val,
                 created_at=_coerce_dt(row.get("created_at"), fallback=now) or now,
                 updated_at=_coerce_dt(row.get("updated_at"), fallback=now) or now,
             )
+            if await target.get(ResearchGroup, gid) is None:
+                grp.id = gid
             target.add(grp)
         else:
             grp.department_id = did_val
             grp.name = _norm_str(row["name"])
             grp.status = status_val
-        group_ids.add(int(grp.id if grp.id is not None else gid))
+        await target.flush()
+        group_id_map[gid] = int(grp.id)
         stats.research_groups += 1
-    await target.flush()
 
-    kept_users: set[int] = set()
+    user_id_map: dict[int, int] = {}
     for row in await _fetch_source_rows(source_engine, src_tables, "portal_users", order_by="id"):
         if not include_demo and _is_demo_user(row):
             stats.users_skipped_demo += 1
@@ -280,21 +276,47 @@ async def _migrate_org_and_users(
         raw_emp = _norm_str(row.get("employee_no"))
         emp = raw_emp or None
         raw_did = row.get("department_id")
-        did_val = int(raw_did) if raw_did is not None and int(raw_did) in dept_ids else None
+        did_val = dept_id_map.get(int(raw_did)) if raw_did is not None else None
         raw_gid = row.get("primary_group_id")
-        gid_val = int(raw_gid) if raw_gid is not None and int(raw_gid) in group_ids else None
+        gid_val = group_id_map.get(int(raw_gid)) if raw_gid is not None else None
         role = _norm_str(row.get("role_code"))
         if role not in ROLES:
             role = "researcher"
         status_val = "disabled" if row.get("status") == "disabled" else "active"
         cleaned_mail = clean_email(row.get("email")) or None
+        auth_email = _norm_str(row.get("auth_email"))
+        pwd_hash = _norm_str(row.get("hashed_password"))
+        issuer = _norm_str(row.get("issuer"))
+        subject = _norm_str(row.get("subject"))
 
-        user = await target.get(User, uid)
-        if user is None and emp is not None:
+        # 先按不可变业务身份（工号 / 本地登录账号 / SSO主体）匹配，
+        # 禁止仅凭源端自增主键覆盖目标库已有账号。
+        user: User | None = None
+        if emp is not None:
             user = await target.scalar(select(User).where(User.employee_no == emp))
+        if user is None and auth_email:
+            ident_uid = await target.scalar(
+                select(UserAuthIdentity.user_id).where(
+                    UserAuthIdentity.auth_type == "local_password",
+                    UserAuthIdentity.username == auth_email,
+                )
+            )
+            if ident_uid is not None:
+                user = await target.get(User, int(ident_uid))
+        if user is None and issuer and subject:
+            ext_type = "msso" if issuer.rstrip("/").endswith("/msso") else "oidc"
+            ident_uid = await target.scalar(
+                select(UserAuthIdentity.user_id).where(
+                    UserAuthIdentity.auth_type == ext_type,
+                    UserAuthIdentity.issuer == issuer,
+                    UserAuthIdentity.subject == subject,
+                )
+            )
+            if ident_uid is not None:
+                user = await target.get(User, int(ident_uid))
+
         if user is None:
             user = User(
-                id=uid,
                 employee_no=emp,
                 name=_norm_str(row.get("name")) or (emp or f"用户{uid}"),
                 email=cleaned_mail,
@@ -308,6 +330,8 @@ async def _migrate_org_and_users(
                 created_at=_coerce_dt(row.get("created_at"), fallback=now) or now,
                 updated_at=_coerce_dt(row.get("updated_at"), fallback=now) or now,
             )
+            if await target.get(User, uid) is None:
+                user.id = uid
             target.add(user)
         else:
             user.name = _norm_str(row.get("name")) or user.name
@@ -319,12 +343,10 @@ async def _migrate_org_and_users(
             user.authz_revision = max(user.authz_revision, int(row.get("authz_revision") or 1))
             user.last_login_at = _coerce_dt(row.get("last_login_at")) or user.last_login_at
         await target.flush()
-        kept_users.add(int(user.id))
+        user_id_map[uid] = int(user.id)
         stats.users_migrated += 1
 
         # 拆分本地密码账号身份（保留老库 PBKDF2，登录后由 pwdlib 自动升级为 Argon2）
-        auth_email = _norm_str(row.get("auth_email"))
-        pwd_hash = _norm_str(row.get("hashed_password"))
         if auth_email and pwd_hash:
             local_ident = await target.scalar(
                 select(UserAuthIdentity).where(
@@ -350,8 +372,6 @@ async def _migrate_org_and_users(
                 stats.auth_identities += 1
 
         # 拆分 OIDC / MSSO 身份
-        issuer = _norm_str(row.get("issuer"))
-        subject = _norm_str(row.get("subject"))
         if issuer and subject:
             auth_type = "msso" if issuer.rstrip("/").endswith("/msso") else "oidc"
             ext_ident = await target.scalar(
@@ -410,7 +430,7 @@ async def _migrate_org_and_users(
                 cred.updated_at = now
 
     await target.flush()
-    return dept_ids, group_ids, kept_users
+    return dept_id_map, group_id_map, user_id_map
 
 
 async def _migrate_platforms_and_settings(
@@ -418,7 +438,7 @@ async def _migrate_platforms_and_settings(
     src_tables: set[str],
     target: AsyncSession,
     *,
-    kept_users: set[int],
+    user_id_map: dict[int, int],
     stats: MigrationStats,
 ) -> None:
     now = utcnow_naive()
@@ -436,7 +456,7 @@ async def _migrate_platforms_and_settings(
         code = PLATFORM_CODE_ALIAS.get(raw_code, raw_code)
         tpl = PLATFORM_DEFAULTS_MAP.get(code)
         upd_raw = row.get("updated_by")
-        upd_by = int(upd_raw) if upd_raw is not None and int(upd_raw) in kept_users else None
+        upd_by = user_id_map.get(int(upd_raw)) if upd_raw is not None else None
         base_url = endpoints_map.get(code) or endpoints_map.get(raw_code) or ""
         entry_url = _norm_str(row.get("entry_url")) or None
         if code in ("research", "data") and not base_url and entry_url:
@@ -552,7 +572,7 @@ async def _migrate_platforms_and_settings(
         if not isinstance(mtypes, list):
             mtypes = list(DEFAULT_MESSAGE_TYPES)
         upd_raw = srow.get("updated_by")
-        upd_by = int(upd_raw) if upd_raw is not None and int(upd_raw) in kept_users else None
+        upd_by = user_id_map.get(int(upd_raw)) if upd_raw is not None else None
         sys_row = await target.get(SystemSetting, 1)
         if sys_row is None:
             target.add(
@@ -582,7 +602,7 @@ async def _migrate_content_tables(
     target: AsyncSession,
     *,
     assets_dir: Path,
-    kept_users: set[int],
+    user_id_map: dict[int, int],
     dry_run: bool,
     stats: MigrationStats,
 ) -> None:
@@ -607,18 +627,18 @@ async def _migrate_content_tables(
         if existing is not None:
             asset_id_remap[old_aid] = int(existing.id)
         else:
-            target.add(
-                NewsAsset(
-                    id=old_aid,
-                    sha256=actual_sha,
-                    mime=detected_mime,
-                    size_bytes=len(raw_bytes),
-                    storage_rel_path=rel_path,
-                    created_at=_coerce_dt(row.get("created_at"), fallback=now) or now,
-                )
+            asset = NewsAsset(
+                sha256=actual_sha,
+                mime=detected_mime,
+                size_bytes=len(raw_bytes),
+                storage_rel_path=rel_path,
+                created_at=_coerce_dt(row.get("created_at"), fallback=now) or now,
             )
+            if await target.get(NewsAsset, old_aid) is None:
+                asset.id = old_aid
+            target.add(asset)
             await target.flush()
-            asset_id_remap[old_aid] = old_aid
+            asset_id_remap[old_aid] = int(asset.id)
         stats.news_assets_written += 1
 
     cat_id_map: dict[int, int] = {}
@@ -627,12 +647,9 @@ async def _migrate_content_tables(
     ):
         old_cid = int(crow["id"])
         code = _norm_str(crow["code"])
-        cat = await target.get(NewsCategory, old_cid)
-        if cat is None:
-            cat = await target.scalar(select(NewsCategory).where(NewsCategory.code == code))
+        cat = await target.scalar(select(NewsCategory).where(NewsCategory.code == code))
         if cat is None:
             cat = NewsCategory(
-                id=old_cid,
                 code=code,
                 name=_norm_str(crow["name"]),
                 sort_order=int(crow.get("sort_order") or 0),
@@ -641,6 +658,8 @@ async def _migrate_content_tables(
                 created_at=_coerce_dt(crow.get("created_at"), fallback=now) or now,
                 updated_at=_coerce_dt(crow.get("updated_at"), fallback=now) or now,
             )
+            if await target.get(NewsCategory, old_cid) is None:
+                cat.id = old_cid
             target.add(cat)
             await target.flush()
         cat_id_map[old_cid] = int(cat.id)
@@ -654,9 +673,7 @@ async def _migrate_content_tables(
         raw_cover = arow.get("cover_asset_id")
         cover_id = asset_id_remap.get(int(raw_cover)) if raw_cover is not None else None
         raw_author = arow.get("author_user_id")
-        author_uid = (
-            int(raw_author) if raw_author is not None and int(raw_author) in kept_users else None
-        )
+        author_uid = user_id_map.get(int(raw_author)) if raw_author is not None else None
         body = str(arow.get("body_markdown") or "")
         for src_id, dst_id in asset_id_remap.items():
             if src_id != dst_id:
@@ -700,7 +717,7 @@ async def _migrate_content_tables(
         if int(ab.get("id") or 1) != 1:
             continue
         raw_upd = ab.get("updated_by")
-        upd_by = int(raw_upd) if raw_upd is not None and int(raw_upd) in kept_users else None
+        upd_by = user_id_map.get(int(raw_upd)) if raw_upd is not None else None
         page = await target.get(AboutPage, 1)
         if page is None:
             target.add(
@@ -724,7 +741,7 @@ async def _migrate_content_tables(
     for mrow in await _fetch_source_rows(source_engine, src_tables, "manuals", order_by="id"):
         mid = _norm_str(mrow["id"])
         raw_upd = mrow.get("updated_by")
-        upd_by = int(raw_upd) if raw_upd is not None and int(raw_upd) in kept_users else None
+        upd_by = user_id_map.get(int(raw_upd)) if raw_upd is not None else None
         manual = await target.get(Manual, mid)
         if manual is None:
             target.add(
@@ -766,7 +783,7 @@ async def _migrate_content_tables(
         if exists_mv is not None:
             continue
         raw_upd = mv.get("updated_by")
-        upd_by = int(raw_upd) if raw_upd is not None and int(raw_upd) in kept_users else None
+        upd_by = user_id_map.get(int(raw_upd)) if raw_upd is not None else None
         target.add(
             ManualVersion(
                 manual_id=mid,
@@ -789,7 +806,7 @@ async def _migrate_interactions_and_audit(
     src_tables: set[str],
     target: AsyncSession,
     *,
-    kept_users: set[int],
+    user_id_map: dict[int, int],
     include_demo: bool,
     stats: MigrationStats,
 ) -> None:
@@ -816,20 +833,21 @@ async def _migrate_interactions_and_audit(
         )
         if ref is None:
             ref = ExternalAppRef(
-                id=old_oid,
                 platform_code="dify",
                 external_id=ext_id,
                 created_at=_coerce_dt(srow.get("created_at"), fallback=now) or now,
             )
+            if await target.get(ExternalAppRef, old_oid) is None:
+                ref.id = old_oid
             target.add(ref)
             await target.flush()
         obj_id_to_ref[old_oid] = int(ref.id)
         stats.external_app_refs += 1
 
     for fav in await _fetch_source_rows(source_engine, src_tables, "favorites"):
-        uid = int(fav["user_id"])
+        uid = user_id_map.get(int(fav["user_id"]))
         ref_id = obj_id_to_ref.get(int(fav["object_ref_id"]))
-        if uid not in kept_users or ref_id is None:
+        if uid is None or ref_id is None:
             continue
         exists_fav = await target.get(UserFavorite, (uid, ref_id))
         if exists_fav is None:
@@ -849,8 +867,9 @@ async def _migrate_interactions_and_audit(
     for nrow in await _fetch_source_rows(source_engine, src_tables, "notifications", order_by="id"):
         if not include_demo and _norm_str(nrow.get("data_origin")) == "seed":
             continue
-        uid = int(nrow["recipient_user_id"])
-        if uid not in kept_users:
+        raw_uid = int(nrow["recipient_user_id"])
+        uid = user_id_map.get(raw_uid)
+        if uid is None:
             continue
         sys_code = _norm_str(nrow.get("source_system")) or "portal"
         ev_id = _norm_str(nrow.get("source_event_id")) or f"v1-{nrow['id']}"
@@ -864,7 +883,7 @@ async def _migrate_interactions_and_audit(
         if exists_n is not None:
             continue
         old_nid = int(nrow["id"])
-        read_at = reads_map.get((old_nid, uid))
+        read_at = reads_map.get((old_nid, raw_uid))
         created_at = _coerce_dt(nrow.get("received_at"), fallback=now) or now
         obj_ref_raw = nrow.get("object_ref_id")
         target.add(
@@ -888,33 +907,41 @@ async def _migrate_interactions_and_audit(
 
     for arow in await _fetch_source_rows(source_engine, src_tables, "audit_logs", order_by="id"):
         aid = int(arow["id"])
-        if await target.get(AuditLog, aid) is not None:
+        action_val = _norm_str(arow.get("action")) or "unknown"
+        req_id_val = _norm_str(arow.get("request_id")) or "-"
+        created_val = _coerce_dt(arow.get("created_at"), fallback=now) or now
+        existing_audit = await target.scalar(
+            select(AuditLog.id).where(
+                AuditLog.action == action_val,
+                AuditLog.request_id == req_id_val,
+                AuditLog.created_at == created_val,
+            )
+        )
+        if existing_audit is not None:
             continue
         raw_actor = arow.get("actor_user_id")
-        actor_uid = (
-            int(raw_actor) if raw_actor is not None and int(raw_actor) in kept_users else None
-        )
+        actor_uid = user_id_map.get(int(raw_actor)) if raw_actor is not None else None
         detail = _coerce_json(arow.get("detail"), {})
         if not isinstance(detail, dict):
             detail = {"value": detail}
         res_val = _norm_str(arow.get("result"))
         if res_val not in ("success", "failed", "denied"):
             res_val = "success"
-        target.add(
-            AuditLog(
-                id=aid,
-                actor_user_id=actor_uid,
-                actor_name=_norm_str(arow.get("actor_name")) or None,
-                action=_norm_str(arow.get("action")) or "unknown",
-                object_type=_norm_str(arow.get("object_type")) or None,
-                object_id=_norm_str(arow.get("object_id")) or None,
-                result=res_val,
-                request_id=_norm_str(arow.get("request_id")) or "-",
-                ip=_norm_str(arow.get("ip")) or None,
-                detail=detail,
-                created_at=_coerce_dt(arow.get("created_at"), fallback=now) or now,
-            )
+        audit_row = AuditLog(
+            actor_user_id=actor_uid,
+            actor_name=_norm_str(arow.get("actor_name")) or None,
+            action=action_val,
+            object_type=_norm_str(arow.get("object_type")) or None,
+            object_id=_norm_str(arow.get("object_id")) or None,
+            result=res_val,
+            request_id=req_id_val,
+            ip=_norm_str(arow.get("ip")) or None,
+            detail=detail,
+            created_at=created_val,
         )
+        if await target.get(AuditLog, aid) is None:
+            audit_row.id = aid
+        target.add(audit_row)
         stats.audit_logs += 1
     await target.flush()
 
@@ -944,7 +971,7 @@ async def migrate_v1_to_v2(
         await _check_target_ready(target_engine)
         factory = async_sessionmaker(target_engine, class_=AsyncSession, expire_on_commit=False)
         async with factory() as session:
-            _, _, kept_users = await _migrate_org_and_users(
+            _, _, user_id_map = await _migrate_org_and_users(
                 source_engine,
                 src_tables,
                 session,
@@ -956,7 +983,7 @@ async def migrate_v1_to_v2(
                 source_engine,
                 src_tables,
                 session,
-                kept_users=kept_users,
+                user_id_map=user_id_map,
                 stats=stats,
             )
             await _migrate_content_tables(
@@ -964,7 +991,7 @@ async def migrate_v1_to_v2(
                 src_tables,
                 session,
                 assets_dir=assets_dir,
-                kept_users=kept_users,
+                user_id_map=user_id_map,
                 dry_run=dry_run,
                 stats=stats,
             )
@@ -972,7 +999,7 @@ async def migrate_v1_to_v2(
                 source_engine,
                 src_tables,
                 session,
-                kept_users=kept_users,
+                user_id_map=user_id_map,
                 include_demo=include_demo,
                 stats=stats,
             )

@@ -320,3 +320,97 @@ async def test_migrate_from_v1_dry_run_encryption_volume_and_idempotency(tmp_pat
             assert audit is not None and audit.actor_user_id is None
     finally:
         await check_engine.dispose()
+
+
+async def test_migrate_from_v1_preserves_existing_pk_and_remaps_user_relations(
+    tmp_path: Path,
+) -> None:
+    """目标库已存在初始化管理员(id=1)或工号对应不同主键时，绝不覆盖错人且外键全量重映射。"""
+    src_path = tmp_path / "v1_src_collision.db"
+    dst_path = tmp_path / "v2_dst_collision.db"
+    assets_dir = tmp_path / "news-assets-collision"
+    secret = "migration-test-secret-key-at-least-32-chars"
+
+    _create_v1_source_db(src_path)
+    src_url = f"sqlite+aiosqlite:///{src_path}"
+    dst_url = f"sqlite+aiosqlite:///{dst_path}"
+
+    target_engine = create_async_engine(dst_url)
+    async with target_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(target_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with factory() as s:
+            boot_admin = User(
+                id=1,
+                employee_no=None,
+                name="预置初始管理员",
+                role_code="super_admin",
+                status="active",
+            )
+            pre_e2 = User(
+                id=10,
+                employee_no="E002",
+                name="已有科研员",
+                role_code="researcher",
+                status="active",
+            )
+            s.add_all([boot_admin, pre_e2])
+            await s.flush()
+            s.add(
+                UserAuthIdentity(
+                    user_id=1,
+                    auth_type="local_password",
+                    issuer=None,
+                    subject=None,
+                    username="boot@local",
+                    password_hash="pbkdf2$100$salt$boot",
+                    is_verified=1,
+                )
+            )
+            await s.commit()
+    finally:
+        await target_engine.dispose()
+
+    stats = await migrate_v1_to_v2(
+        source_url=src_url,
+        target_url=dst_url,
+        assets_dir=assets_dir,
+        secret_key=secret,
+        dry_run=False,
+    )
+    assert stats.users_migrated == 2
+
+    check_engine = create_async_engine(dst_url)
+    check_factory = async_sessionmaker(check_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with check_factory() as s:
+            kept_boot = await s.get(User, 1)
+            assert kept_boot is not None and kept_boot.name == "预置初始管理员"
+
+            migrated_admin_uid = await s.scalar(
+                select(UserAuthIdentity.user_id).where(
+                    UserAuthIdentity.auth_type == "local_password",
+                    UserAuthIdentity.username == "admin@local",
+                )
+            )
+            assert migrated_admin_uid is not None and migrated_admin_uid not in (1, 10)
+
+            about = await s.get(AboutPage, 1)
+            manual = await s.get(Manual, "m-1")
+            assert about is not None and about.updated_by == migrated_admin_uid
+            assert manual is not None and manual.updated_by == migrated_admin_uid
+
+            favs = list((await s.scalars(select(UserFavorite))).all())
+            assert len(favs) == 1 and favs[0].user_id == 10
+
+            notifs = list((await s.scalars(select(Notification))).all())
+            assert len(notifs) == 1
+            assert notifs[0].recipient_user_id == 10 and notifs[0].read_at is not None
+
+            cred = await s.scalar(
+                select(UserPlatformCredential).where(UserPlatformCredential.user_id == 10)
+            )
+            assert cred is not None
+    finally:
+        await check_engine.dispose()
