@@ -7,8 +7,10 @@ import os
 import re
 import tempfile
 from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import filetype
 from fastapi import HTTPException
@@ -123,6 +125,57 @@ def _inline_text(token: Any) -> str:
         elif child.type in ("softbreak", "hardbreak"):
             chunks.append(" ")
     return "".join(chunks)
+
+
+_ASSET_PATH_PREFIX = "/api/v1/news/assets/"
+
+
+class _HtmlMediaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() not in ("img", "a"):
+            return
+        for key, val in attrs:
+            if key.lower() in ("src", "href") and val:
+                self.urls.append(val)
+
+
+def extract_referenced_asset_ids(markdown: Any) -> set[int]:
+    """用 markdown-it-py 语法流与 HTMLParser 抽取正文引用的 `/api/v1/news/assets/{id}`。"""
+    source = str(markdown or "")
+    if _ASSET_PATH_PREFIX not in source:
+        return set()
+
+    raw_urls: list[str] = []
+    html_parser = _HtmlMediaParser()
+    for token in _MARKDOWN.parse(source):
+        if token.type == "html_block" and token.content:
+            html_parser.feed(token.content)
+        elif token.type == "inline":
+            for child in token.children or []:
+                if child.type == "image":
+                    src = child.attrGet("src")
+                    if isinstance(src, str):
+                        raw_urls.append(src)
+                elif child.type == "link_open":
+                    href = child.attrGet("href")
+                    if isinstance(href, str):
+                        raw_urls.append(href)
+                elif child.type == "html_inline" and child.content:
+                    html_parser.feed(child.content)
+    raw_urls.extend(html_parser.urls)
+
+    asset_ids: set[int] = set()
+    for raw_url in raw_urls:
+        path = urlsplit(raw_url.strip()).path
+        if path.startswith(_ASSET_PATH_PREFIX):
+            tail = path[len(_ASSET_PATH_PREFIX) :]
+            if tail.isdecimal():
+                asset_ids.add(int(tail))
+    return asset_ids
 
 
 def detect_image_mime(content: bytes) -> str | None:
@@ -875,18 +928,44 @@ def _resolve_existing_asset(assets_dir: Path, rel_path: str) -> Path | None:
     return target
 
 
+async def _is_asset_referenced(
+    session: AsyncSession,
+    asset_id: int,
+    *,
+    only_published: bool,
+) -> bool:
+    cover_stmt = select(NewsArticle.id).where(NewsArticle.cover_asset_id == asset_id)
+    if only_published:
+        cover_stmt = cover_stmt.where(NewsArticle.status == STATUS_PUBLISHED)
+    if (await session.scalar(cover_stmt.limit(1))) is not None:
+        return True
+
+    body_stmt = select(NewsArticle.body_markdown).where(
+        NewsArticle.body_markdown.contains(f"{_ASSET_PATH_PREFIX}{asset_id}")
+    )
+    if only_published:
+        body_stmt = body_stmt.where(NewsArticle.status == STATUS_PUBLISHED)
+    bodies = (await session.scalars(body_stmt)).all()
+    return any(asset_id in extract_referenced_asset_ids(body) for body in bodies)
+
+
 async def load_asset_file(
     session: AsyncSession,
     asset_id: int,
     assets_dir: Path,
-) -> tuple[Path, str, str] | None:
+    *,
+    allow_unpublished: bool = False,
+) -> tuple[Path, str, str, bool] | None:
     asset = await session.get(NewsAsset, asset_id)
     if asset is None:
+        return None
+    is_published = await _is_asset_referenced(session, asset_id, only_published=True)
+    if not is_published and not allow_unpublished:
         return None
     target = await asyncio.to_thread(_resolve_existing_asset, assets_dir, asset.storage_rel_path)
     if target is None:
         return None
-    return target, asset.mime, asset.sha256
+    return target, asset.mime, asset.sha256, is_published
 
 
 def _remove_asset_file(assets_dir: Path, rel_path: str) -> None:
@@ -904,22 +983,12 @@ async def delete_asset(
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    """删除未被文章引用的图片素材，并同步清理 Volume 文件。"""
+    """删除未被文章封面或正文引用的图片素材，并同步清理 Volume 文件。"""
     asset = await session.get(NewsAsset, asset_id)
     if asset is None:
         raise HTTPException(404, "图片不存在。")
-    used = int(
-        (
-            await session.scalar(
-                select(func.count(NewsArticle.id)).where(
-                    NewsArticle.cover_asset_id == asset_id
-                )
-            )
-        )
-        or 0
-    )
-    if used:
-        raise HTTPException(409, f"该图片正被 {used} 条新闻作为封面使用，请先更换封面。")
+    if await _is_asset_referenced(session, asset_id, only_published=False):
+        raise HTTPException(409, "该图片正被文章作为封面或正文配图使用，请先更换或移除引用。")
 
     rel_path = asset.storage_rel_path
     mime = asset.mime

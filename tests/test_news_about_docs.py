@@ -62,14 +62,25 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
     )
     assert up2.status_code == 200 and up2.json()["data"]["deduped"] is True
 
-    # 读取静态图片：返回 ETag 并支持 304
+    # 管理员可读未绑定素材（private, no-store），支持 ETag 304；未登录/普通用户不可见（S09）
     img = await client.get(f"/api/v1/news/assets/{asset_id}")
     assert img.status_code == 200 and img.content == _VALID_PNG
+    assert "no-store" in img.headers["cache-control"]
     etag = img.headers["etag"]
     img_304 = await client.get(f"/api/v1/news/assets/{asset_id}", headers={"If-None-Match": etag})
     assert img_304.status_code == 304
     pngs = await asyncio.to_thread(lambda: list(Path(cfg.news_assets_dir).rglob("*.png")))
     assert len(pngs) == 1
+
+    # 未登录访问草稿/未绑定图片必须被拒绝 (404)
+    import httpx
+
+    async with httpx.AsyncClient(
+        transport=client._transport,
+        base_url=str(client.base_url),
+    ) as anon_client:
+        anon_hidden = await anon_client.get(f"/api/v1/news/assets/{asset_id}")
+        assert anon_hidden.status_code == 404
 
     # 2. 创建草稿、自动提取摘要（120字截断加…）、校验状态机 draft -> offline 被拒
     long_body = "```python\ncode=1\n```\n| col |\n| --- |\n| x |\n\n# 标题\n" + ("农" * 130)
@@ -88,6 +99,33 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
     article = draft_resp.json()["data"]
     assert len(article["summary"]) == 121 and article["summary"].endswith("…")
 
+    # 再上传一张仅放进正文 Markdown 的图片，验证未发布前匿名不可读 + 删除时被正文引用拦截 (409)
+    body_png = _VALID_PNG + b"\x00"
+    up_body = await client.post(
+        "/api/v1/admin/news/assets",
+        headers=headers,
+        json={"mime": "image/png", "data_base64": base64.b64encode(body_png).decode("ascii")},
+    )
+    assert up_body.status_code == 200
+    body_asset_id = up_body.json()["data"]["id"]
+    body_with_img = f"{long_body}\n\n![正文图](/api/v1/news/assets/{body_asset_id})"
+    draft_upd = await client.put(
+        f"/api/v1/admin/news/{article['id']}",
+        headers={**headers, "If-Match": '"1"'},
+        json={
+            "title": "农业智能体发布",
+            "category_code": "news",
+            "body_markdown": body_with_img,
+            "cover_asset_id": asset_id,
+        },
+    )
+    assert draft_upd.status_code == 200
+
+    del_body_used = await client.delete(
+        f"/api/v1/admin/news/assets/{body_asset_id}", headers=headers
+    )
+    assert del_body_used.status_code == 409
+
     # 缺 If-Match 报 428
     no_etag = await client.patch(
         f"/api/v1/admin/news/{article['id']}/status",
@@ -99,20 +137,29 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
     # draft -> offline 报 400
     bad_trans = await client.patch(
         f"/api/v1/admin/news/{article['id']}/status",
-        headers={**headers, "If-Match": '"1"'},
+        headers={**headers, "If-Match": '"2"'},
         json={"status": "offline"},
     )
     assert bad_trans.status_code == 400
 
-    # draft -> published 成功，公开可读
+    # draft -> published 成功，公开可读（含封面与正文配图）
     pub = await client.patch(
         f"/api/v1/admin/news/{article['id']}/status",
-        headers={**headers, "If-Match": '"1"'},
+        headers={**headers, "If-Match": '"2"'},
         json={"status": "published"},
     )
     assert pub.status_code == 200
     pub_list = await client.get("/api/v1/news")
     assert pub_list.status_code == 200 and pub_list.json()["data"]["total"] == 1
+
+    async with httpx.AsyncClient(
+        transport=client._transport,
+        base_url=str(client.base_url),
+    ) as anon_client:
+        pub_cover = await anon_client.get(f"/api/v1/news/assets/{asset_id}")
+        assert pub_cover.status_code == 200
+        pub_body = await anon_client.get(f"/api/v1/news/assets/{body_asset_id}")
+        assert pub_body.status_code == 200 and pub_body.content == body_png
 
     # 3. 最后一个可见栏目保护：隐藏 notice 可成功，再隐藏 news 必须 409
     cats_resp = await client.get("/api/v1/admin/news/categories", headers=headers)

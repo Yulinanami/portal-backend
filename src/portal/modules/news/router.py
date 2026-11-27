@@ -85,24 +85,32 @@ async def public_news_list(
 async def serve_news_asset(
     asset_id: int,
     request: Request,
+    auth: OptionalAuth,
     db: DBSession,
     settings: AppSettings,
 ) -> Response:
-    loaded = await load_asset_file(db, asset_id, settings.news_assets_dir)
+    is_admin = auth is not None and auth.user.role_code in ("admin", "super_admin")
+    loaded = await load_asset_file(
+        db,
+        asset_id,
+        settings.news_assets_dir,
+        allow_unpublished=is_admin,
+    )
     if loaded is None:
         raise HTTPException(404, "图片不存在。")
-    path, mime, sha256_digest = loaded
+    path, mime, sha256_digest, is_public_asset = loaded
+    cache_hdr = LONG_CACHE if is_public_asset else "private, no-store"
     etag = f'"{sha256_digest}"'
     if_none_match = request.headers.get("if-none-match", "").strip()
     if if_none_match == etag or if_none_match.strip('"') == sha256_digest:
         return Response(
             status_code=304,
-            headers={"ETag": etag, "Cache-Control": LONG_CACHE},
+            headers={"ETag": etag, "Cache-Control": cache_hdr},
         )
     return FileResponse(
         path,
         media_type=mime,
-        headers={"ETag": etag, "Cache-Control": LONG_CACHE},
+        headers={"ETag": etag, "Cache-Control": cache_hdr},
     )
 
 

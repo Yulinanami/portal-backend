@@ -4,6 +4,8 @@
 .env
 .env.*
 !.env.example
+.portal-session.json
+.portal-session*
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -644,7 +644,9 @@ async def fetch_workspace_snapshot(
 
         apps = await asyncio.gather(*(_enrich_app(item) for item in apps_raw))
 
-        async def _sub_rows(app_id: str, suffix: str) -> list[dict[str, Any]]:
+        async def _sub_rows(
+            app_id: str, suffix: str
+        ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
             async with sem:
                 try:
                     res = await client.console_request(
@@ -653,10 +655,10 @@ async def fetch_workspace_snapshot(
                     )
                     rows = res.get("data") if isinstance(res, dict) else []
                     if isinstance(rows, list):
-                        return [r for r in rows if isinstance(r, dict)]
-                    return []
-                except HTTPException:
-                    return []
+                        return [r for r in rows if isinstance(r, dict)], None
+                    return [], None
+                except HTTPException as exc:
+                    return [], {"status": exc.status_code, "message": str(exc.detail)}
 
         chat_apps = [a for a in apps if a["mode"] in ("chat", "agent-chat", "advanced-chat")]
         workflow_apps = [a for a in apps if a["mode"] == "workflow"]
@@ -669,6 +671,8 @@ async def fetch_workspace_snapshot(
             ),
         )
 
+        chat_errors = [err for _, err in chat_batches if err is not None]
+        run_errors = [err for _, err in run_batches if err is not None]
         conversations = [
             {
                 "id": row.get("id"),
@@ -678,7 +682,7 @@ async def fetch_workspace_snapshot(
                 "created_at": _dify_time(row.get("created_at")),
                 "updated_at": _dify_time(row.get("updated_at")),
             }
-            for app, rows in zip(chat_apps, chat_batches, strict=True)
+            for app, (rows, _) in zip(chat_apps, chat_batches, strict=True)
             for row in rows
         ]
         runs = [
@@ -690,7 +694,7 @@ async def fetch_workspace_snapshot(
                 "created_at": _dify_time(row.get("created_at")),
                 "elapsed_time": row.get("elapsed_time"),
             }
-            for app, rows in zip(workflow_apps, run_batches, strict=True)
+            for app, (rows, _) in zip(workflow_apps, run_batches, strict=True)
             for row in rows
         ]
         datasets = [
@@ -716,7 +720,9 @@ async def fetch_workspace_snapshot(
             "datasets": datasets,
             "datasets_error": datasets_error,
             "conversations": conversations,
+            "conversations_error": chat_errors[0] if chat_errors else None,
             "workflow_runs": runs,
+            "workflow_runs_error": run_errors[0] if run_errors else None,
             "model_ready": bool(providers),
         }
 
@@ -945,12 +951,22 @@ def _slice_agent_section(
             for row in (snapshot.get("workflow_runs") or [])
             if isinstance(row, dict)
         ]
+        run_err = snapshot.get("workflow_runs_error")
+        if isinstance(run_err, dict) and not items:
+            raise HTTPException(
+                int(run_err.get("status") or 502),
+                str(run_err.get("message") or "Dify 运行记录不可用。"),
+            )
         return {
             "items": items,
             "total": len(items),
-            "state": "ready",
+            "state": "partial" if isinstance(run_err, dict) else "ready",
             "scope": "authorized",
-            "coverage": "Dify控制台工作区运行记录；工作区未配置模型时通常为空。",
+            "coverage": (
+                str(run_err.get("message") or "部分应用运行记录拉取失败。")
+                if isinstance(run_err, dict)
+                else "Dify控制台工作区运行记录；工作区未配置模型时通常为空。"
+            ),
         }
     items = [
         {
@@ -964,12 +980,22 @@ def _slice_agent_section(
         for row in (snapshot.get("conversations") or [])
         if isinstance(row, dict)
     ]
+    conv_err = snapshot.get("conversations_error")
+    if isinstance(conv_err, dict) and not items:
+        raise HTTPException(
+            int(conv_err.get("status") or 502),
+            str(conv_err.get("message") or "Dify 会话列表不可用。"),
+        )
     return {
         "items": items,
         "total": len(items),
-        "state": "ready",
+        "state": "partial" if isinstance(conv_err, dict) else "ready",
         "scope": "authorized",
-        "coverage": "Dify控制台工作区会话视图，不等同于当前门户用户的API会话。",
+        "coverage": (
+            str(conv_err.get("message") or "部分应用会话列表拉取失败。")
+            if isinstance(conv_err, dict)
+            else "Dify控制台工作区会话视图，不等同于当前门户用户的API会话。"
+        ),
     }
 
 
@@ -1001,12 +1027,12 @@ async def fetch_agent_snapshot(
     client = await build_dify_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
-    model_ready = True
+    model_ready = False
     snap_error: HTTPException | None = None
     snapshot: dict[str, Any] = {}
     try:
         snapshot = await fetch_workspace_snapshot(client)
-        model_ready = bool(snapshot.get("model_ready", True))
+        model_ready = bool(snapshot.get("model_ready", False))
     except HTTPException as exc:
         snap_error = exc
 

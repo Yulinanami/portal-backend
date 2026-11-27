@@ -424,3 +424,150 @@ async def test_research_and_datahub_configured_integration_endpoints(
     assert sa_pers.json()["data"]["research"]["state"] == "ready"
     assert sa_pers.json()["data"]["research"]["summary"]["records"] == 1
     assert all(q.get("scope") == ["platform"] for _, q in recorded_qs)
+
+
+async def test_datahub_catalog_truncated_preserves_upstream_total(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F07 后端侧：目录分页触及 max_pages 时保留上游 total 与 truncated 标记。"""
+    client, factory, cfg, redis_helper = portal_client
+    cfg.datahub_token = "data-tok-f07"
+
+    async with factory() as s:
+        member = User(employee_no="EMP-F07", name="目录员", role_code="member", status="active")
+        s.add(member)
+        await s.commit()
+
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        qs = parse_qs(parsed.query)
+        for k, v in (kwargs.get("params") or {}).items():
+            qs[str(k)] = [str(v)]
+        cursor = (qs.get("cursor") or ["0"])[0]
+        idx = int(cursor)
+        req = httpx.Request(method, str(url))
+        return httpx.Response(
+            200,
+            json={
+                "total": 99,
+                "next_cursor": str(idx + 1),
+                "items": [
+                    {
+                        "dataset_id": f"ds-{idx}",
+                        "name": f"数据集-{idx}",
+                        "type": "image",
+                        "file_count": 1,
+                        "access_mode": "open",
+                        "updated_at": "2026-11-26",
+                    }
+                ],
+            },
+            request=req,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+    hdrs = await login_as(client, redis_helper, cfg, member)
+
+    unfiltered = await client.get("/api/v1/data/catalog", headers=hdrs)
+    assert unfiltered.status_code == 200
+    assert unfiltered.json()["data"]["truncated"] is True
+    assert unfiltered.json()["data"]["total"] == 99
+
+    filtered = await client.get("/api/v1/data/catalog?q=数据集-0", headers=hdrs)
+    assert filtered.status_code == 200
+    assert filtered.json()["data"]["truncated"] is True
+    assert filtered.json()["data"]["total"] == 1
+
+
+async def test_dify_partial_sub_errors_and_failed_snapshot_model_ready(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 F19（会话/运行子接口失败不伪装为 ready）与 F29（快照异常时 model_ready=False）。"""
+    client, factory, cfg, redis_helper = portal_client
+    cfg.dify_session_endpoint = "http://bridge.local/dify/session"
+    cfg.dify_session_secret = "sess-secret"
+
+    async with factory() as s:
+        user = User(employee_no="EMP-D19", name="智能体测试", role_code="member", status="active")
+        s.add(user)
+        await s.commit()
+
+    apps_fail = False
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        req = httpx.Request(method, str(url))
+        if parsed.path == "/dify/session":
+            return httpx.Response(
+                200,
+                json={"data": {"access_token": "svc-jwt", "csrf_token": "svc-csrf"}},
+                request=req,
+            )
+        if parsed.path == "/console/api/apps" and apps_fail:
+            return httpx.Response(500, json={"message": "apps down"}, request=req)
+        if parsed.path == "/console/api/workspaces/current/summary":
+            return httpx.Response(
+                200, json={"id": "ws-1", "name": "ZAAS", "role": "owner"}, request=req
+            )
+        if parsed.path == "/console/api/workspaces/current/model-providers":
+            return httpx.Response(200, json={"data": [{"provider": "openai"}]}, request=req)
+        if parsed.path == "/console/api/apps":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "app-c", "name": "对话", "mode": "chat"},
+                        {"id": "app-w", "name": "流程", "mode": "workflow"},
+                    ],
+                    "has_more": False,
+                },
+                request=req,
+            )
+        if parsed.path in ("/console/api/apps/app-c", "/console/api/apps/app-w"):
+            return httpx.Response(
+                200, json={"enable_site": True, "site": {"code": "x"}}, request=req
+            )
+        if parsed.path == "/console/api/apps/app-w/workflows/publish":
+            return httpx.Response(200, json={"graph": {}}, request=req)
+        if parsed.path == "/console/api/datasets":
+            return httpx.Response(200, json={"data": [], "has_more": False}, request=req)
+        if parsed.path.endswith("/chat-conversations") or parsed.path.endswith(
+            "/workflow-app-logs"
+        ):
+            return httpx.Response(500, json={"message": "sub error"}, request=req)
+        raise AssertionError(f"Unexpected Dify URL: {method} {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+    hdrs = await login_as(client, redis_helper, cfg, user)
+
+    snap_ok = await client.get("/api/v1/agents/snapshot", headers=hdrs)
+    assert snap_ok.status_code == 200
+    sdata = snap_ok.json()["data"]
+    assert sdata["model_ready"] is True
+    assert sdata["conversations"]["state"] == "failed"
+    assert sdata["workflow_runs"]["state"] == "failed"
+
+    apps_fail = True
+    snap_fail = await client.get("/api/v1/agents/snapshot?refresh=1", headers=hdrs)
+    assert snap_fail.status_code == 200
+    assert snap_fail.json()["data"]["model_ready"] is False
+    assert snap_fail.json()["data"]["apps"]["state"] == "failed"
