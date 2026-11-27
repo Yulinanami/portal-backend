@@ -768,20 +768,22 @@ async def fetch_compute_jobs_or_services(
                 ai_uid = await client.resolve_user_id(emp)
             for r in raw_svcs:
                 if not is_super:
-                    uid_match = (
-                        r.get("userId") is not None
-                        and ai_uid is not None
-                        and str(r.get("userId")) == str(ai_uid)
-                    )
-                    acct = str(
-                        r.get("account")
-                        or r.get("userAccount")
-                        or r.get("createUser")
-                        or r.get("userName")
-                        or ""
-                    ).strip()
-                    if not uid_match and acct != emp:
-                        continue
+                    if r.get("userId") is not None:
+                        if ai_uid is None or str(r.get("userId")) != str(ai_uid):
+                            continue
+                    else:
+                        acct = str(
+                            r.get("account")
+                            or r.get("userAccount")
+                            or r.get("createUser")
+                            or r.get("userName")
+                            or ""
+                        ).strip()
+                        if acct != emp:
+                            continue
+                owner_val = str(
+                    r.get("userName") or r.get("account") or r.get("userAccount") or ""
+                )
                 items.append(
                     {
                         "id": str(r.get("appId") or r.get("id") or ""),
@@ -794,7 +796,7 @@ async def fetch_compute_jobs_or_services(
                         "gpu": r.get("gpu"),
                         "engine": r.get("appType") or "",
                         "entry_state": r.get("status") or "",
-                        "owner": r.get("userName") or "",
+                        "owner": owner_val,
                         "updated": fmt_epoch_ms(r.get("updateTime") or r.get("createTime")),
                     }
                 )

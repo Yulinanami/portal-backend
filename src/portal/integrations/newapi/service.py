@@ -326,14 +326,25 @@ class NewAPIClient:
                 and self.settings.newapi_admin_password
             )
             if exc.status_code not in (401, 403) or not has_creds:
+                if exc.status_code == 401:
+                    raise HTTPException(
+                        503, "模型平台管理员令牌无效或已过期，请联系管理员核对配置。"
+                    ) from exc
                 raise
             hdrs = await self._admin_auth_headers(refresh=True)
-            payload, _ = await self.request(
-                path,
-                params=params,
-                headers=hdrs,
-                use_cache=False,
-            )
+            try:
+                payload, _ = await self.request(
+                    path,
+                    params=params,
+                    headers=hdrs,
+                    use_cache=False,
+                )
+            except HTTPException as retry_exc:
+                if retry_exc.status_code == 401:
+                    raise HTTPException(
+                        503, "模型平台管理员会话已被拒绝，请联系管理员核对配置。"
+                    ) from retry_exc
+                raise
             return dict(payload)
 
 

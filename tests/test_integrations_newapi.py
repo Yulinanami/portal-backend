@@ -30,6 +30,7 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
 
     calls: list[tuple[str, str, dict[str, list[str]], dict[str, str]]] = []
     personal_self_ok = True
+    admin_log_401 = False
     reveal_status = 401
     orig_request = httpx.AsyncClient.request
 
@@ -148,6 +149,10 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
             )
 
         if parsed.path == "/api/log/":
+            if admin_log_401:
+                return httpx.Response(
+                    401, json={"success": False, "message": "admin expired"}, request=req
+                )
             mname = (qs.get("model_name") or [""])[0]
             if mname:
                 return httpx.Response(
@@ -350,3 +355,7 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
     pers_sa = await client.get("/api/v1/personal/overview?days=7", headers=sa_hdrs)
     assert pers_sa.status_code == 200
     assert pers_sa.json()["data"]["newapi"]["scope"] == "platform"
+
+    admin_log_401 = True
+    admin_logs_err = await client.get("/api/v1/model/logs", headers=sa_hdrs)
+    assert admin_logs_err.status_code == 503
