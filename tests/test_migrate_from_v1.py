@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -414,3 +415,144 @@ async def test_migrate_from_v1_preserves_existing_pk_and_remaps_user_relations(
             assert cred is not None
     finally:
         await check_engine.dispose()
+
+
+async def test_migrate_from_v1_rejects_weak_and_conflicting_identities_and_fixes_edge_cases(
+    tmp_path: Path,
+) -> None:
+    """验证无业务标识中止、多身份冲突中止、审计日志防误去重与正文素材单遍正则替换。"""
+    secret = "migration-test-secret-key-at-least-32-chars"
+
+    # 1. 三项业务标识全空时直接报错，防止重跑复制用户
+    weak_src = tmp_path / "weak_src.db"
+    weak_dst = tmp_path / "weak_dst.db"
+    _create_v1_source_db(weak_src)
+    conn = sqlite3.connect(weak_src)
+    ts = "2026-11-26 10:00:00"
+    conn.execute(
+        "INSERT INTO portal_users VALUES "
+        "(9, NULL, NULL, NULL, '无标老用户', NULL, 1, 1, 'researcher', 'active', "
+        "1, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 1)",
+        (ts, ts, ts),
+    )
+    conn.commit()
+    conn.close()
+    eng_w = create_async_engine(f"sqlite+aiosqlite:///{weak_dst}")
+    async with eng_w.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    await eng_w.dispose()
+    with pytest.raises(ValueError, match="缺少业务身份标识"):
+        await migrate_v1_to_v2(
+            source_url=f"sqlite+aiosqlite:///{weak_src}",
+            target_url=f"sqlite+aiosqlite:///{weak_dst}",
+            assets_dir=tmp_path / "vol-w",
+            secret_key=secret,
+        )
+
+    # 2. 工号命中目标 A 而 auth_email 绑定在目标 B 时，必须报错中止而非静默错挂
+    conf_src = tmp_path / "conf_src.db"
+    conf_dst = tmp_path / "conf_dst.db"
+    _create_v1_source_db(conf_src)
+    conn = sqlite3.connect(conf_src)
+    conn.execute("UPDATE portal_users SET auth_email='admin@local' WHERE id=2")
+    conn.commit()
+    conn.close()
+    eng_c = create_async_engine(f"sqlite+aiosqlite:///{conf_dst}")
+    async with eng_c.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    fac_c = async_sessionmaker(eng_c, class_=AsyncSession, expire_on_commit=False)
+    async with fac_c() as s:
+        u1 = User(id=1, employee_no=None, name="A", role_code="super_admin", status="active")
+        u2 = User(id=2, employee_no="E002", name="B", role_code="researcher", status="active")
+        s.add_all([u1, u2])
+        await s.flush()
+        s.add(
+            UserAuthIdentity(
+                user_id=1,
+                auth_type="local_password",
+                issuer=None,
+                subject=None,
+                username="admin@local",
+                password_hash="h",
+                is_verified=1,
+            )
+        )
+        await s.commit()
+    await eng_c.dispose()
+    with pytest.raises(ValueError, match="命中多个不同账号"):
+        await migrate_v1_to_v2(
+            source_url=f"sqlite+aiosqlite:///{conf_src}",
+            target_url=f"sqlite+aiosqlite:///{conf_dst}",
+            assets_dir=tmp_path / "vol-c",
+            secret_key=secret,
+        )
+
+    # 3. 审计日志同请求同秒不同 object_id 不得去重丢弃；素材 1->2 与 10 不得前缀误替换
+    edge_src = tmp_path / "edge_src.db"
+    edge_dst = tmp_path / "edge_dst.db"
+    _create_v1_source_db(edge_src)
+    conn = sqlite3.connect(edge_src)
+    png_b = _PNG_1X1 + b"\x01"
+    png_c = _PNG_1X1 + b"\x02"
+    conn.execute(
+        "INSERT INTO portal_news_assets VALUES (1, ?, 'image/png', ?, ?), "
+        "(10, ?, 'image/png', ?, ?)",
+        (
+            hashlib.sha256(png_b).hexdigest(),
+            png_b,
+            ts,
+            hashlib.sha256(png_c).hexdigest(),
+            png_c,
+            ts,
+        ),
+    )
+    conn.execute(
+        "UPDATE portal_news SET body_markdown="
+        "'![a](/api/v1/news/assets/1) ![b](/api/v1/news/assets/10)' WHERE id=10"
+    )
+    conn.execute(
+        "INSERT INTO audit_logs VALUES "
+        "(51, 2, '科研员2', 'batch.op', 'doc', 'doc-1', 'success', 'req-same', "
+        "'127.0.0.1', '{}', ?), "
+        "(52, 2, '科研员2', 'batch.op', 'doc', 'doc-2', 'success', 'req-same', "
+        "'127.0.0.1', '{}', ?)",
+        (ts, ts),
+    )
+    conn.commit()
+    conn.close()
+    eng_e = create_async_engine(f"sqlite+aiosqlite:///{edge_dst}")
+    async with eng_e.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    fac_e = async_sessionmaker(eng_e, class_=AsyncSession, expire_on_commit=False)
+    async with fac_e() as s:
+        # 预占 assets id=1（不同 sha256），迫使源素材 1 重映射为新自增 ID (2)
+        s.add(
+            NewsAsset(
+                id=1,
+                sha256="0" * 64,
+                mime="image/png",
+                size_bytes=1,
+                storage_rel_path="00/x.png",
+            )
+        )
+        await s.commit()
+    await eng_e.dispose()
+
+    await migrate_v1_to_v2(
+        source_url=f"sqlite+aiosqlite:///{edge_src}",
+        target_url=f"sqlite+aiosqlite:///{edge_dst}",
+        assets_dir=tmp_path / "vol-e",
+        secret_key=secret,
+    )
+    check_e = create_async_engine(f"sqlite+aiosqlite:///{edge_dst}")
+    check_fe = async_sessionmaker(check_e, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with check_fe() as s:
+            art = await s.get(NewsArticle, 10)
+            assert art is not None
+            assert "/api/v1/news/assets/2" in art.body_markdown
+            assert "/api/v1/news/assets/10" in art.body_markdown
+            audits = list((await s.scalars(select(AuditLog))).all())
+            assert {a.object_id for a in audits} >= {"doc-1", "doc-2"}
+    finally:
+        await check_e.dispose()

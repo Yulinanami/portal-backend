@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -53,6 +54,7 @@ from portal.modules.news.service import MIME_EXTENSIONS, detect_image_mime
 
 PLATFORM_DEFAULTS_MAP = {item["code"]: item for item in DEFAULT_PLATFORMS}
 PLATFORM_CODE_ALIAS = {"assistant": "research", "datacraft": "data"}
+_ASSET_LINK_RE = re.compile(r"/api/v1/news/assets/(\d+)(?![0-9])")
 
 
 @dataclass(slots=True)
@@ -267,11 +269,26 @@ async def _migrate_org_and_users(
         group_id_map[gid] = int(grp.id)
         stats.research_groups += 1
 
-    user_id_map: dict[int, int] = {}
-    for row in await _fetch_source_rows(source_engine, src_tables, "portal_users", order_by="id"):
+    raw_users = await _fetch_source_rows(source_engine, src_tables, "portal_users", order_by="id")
+    candidate_users: list[dict[str, Any]] = []
+    missing_ident_ids: list[int] = []
+    for row in raw_users:
         if not include_demo and _is_demo_user(row):
             stats.users_skipped_demo += 1
             continue
+        has_emp = bool(_norm_str(row.get("employee_no")))
+        has_local = bool(_norm_str(row.get("auth_email")))
+        has_sso = bool(_norm_str(row.get("issuer")) and _norm_str(row.get("subject")))
+        if not (has_emp or has_local or has_sso):
+            missing_ident_ids.append(int(row["id"]))
+        candidate_users.append(row)
+    if missing_ident_ids:
+        raise ValueError(
+            f"旧库存在缺少业务身份标识的账号 {missing_ident_ids}，无法幂等重跑，已中止迁移。"
+        )
+
+    user_id_map: dict[int, int] = {}
+    for row in candidate_users:
         uid = int(row["id"])
         raw_emp = _norm_str(row.get("employee_no"))
         emp = raw_emp or None
@@ -289,12 +306,13 @@ async def _migrate_org_and_users(
         issuer = _norm_str(row.get("issuer"))
         subject = _norm_str(row.get("subject"))
 
-        # 先按不可变业务身份（工号 / 本地登录账号 / SSO主体）匹配，
-        # 禁止仅凭源端自增主键覆盖目标库已有账号。
-        user: User | None = None
+        # 先按所有非空业务身份全量校验，命中多个不同账号时中止，避免仅凭首项错挂。
+        matched_users: dict[int, User] = {}
         if emp is not None:
-            user = await target.scalar(select(User).where(User.employee_no == emp))
-        if user is None and auth_email:
+            by_emp = await target.scalar(select(User).where(User.employee_no == emp))
+            if by_emp is not None:
+                matched_users[int(by_emp.id)] = by_emp
+        if auth_email:
             ident_uid = await target.scalar(
                 select(UserAuthIdentity.user_id).where(
                     UserAuthIdentity.auth_type == "local_password",
@@ -302,8 +320,10 @@ async def _migrate_org_and_users(
                 )
             )
             if ident_uid is not None:
-                user = await target.get(User, int(ident_uid))
-        if user is None and issuer and subject:
+                by_local = await target.get(User, int(ident_uid))
+                if by_local is not None:
+                    matched_users[int(by_local.id)] = by_local
+        if issuer and subject:
             ext_type = "msso" if issuer.rstrip("/").endswith("/msso") else "oidc"
             ident_uid = await target.scalar(
                 select(UserAuthIdentity.user_id).where(
@@ -313,7 +333,16 @@ async def _migrate_org_and_users(
                 )
             )
             if ident_uid is not None:
-                user = await target.get(User, int(ident_uid))
+                by_sso = await target.get(User, int(ident_uid))
+                if by_sso is not None:
+                    matched_users[int(by_sso.id)] = by_sso
+
+        if len(matched_users) > 1:
+            raise ValueError(
+                f"旧库用户 id={uid} 的业务身份在目标库命中多个不同账号 "
+                f"{sorted(matched_users)}，已中止迁移。"
+            )
+        user: User | None = next(iter(matched_users.values()), None)
 
         if user is None:
             user = User(
@@ -354,6 +383,25 @@ async def _migrate_org_and_users(
                     UserAuthIdentity.username == auth_email,
                 )
             )
+            if local_ident is not None and int(local_ident.user_id) != int(user.id):
+                raise ValueError(
+                    f"本地账号 {auth_email} 已绑定目标用户 {local_ident.user_id}，"
+                    f"与源用户 id={uid}->{user.id} 冲突。"
+                )
+            existing_user_local = await target.scalar(
+                select(UserAuthIdentity).where(
+                    UserAuthIdentity.user_id == user.id,
+                    UserAuthIdentity.auth_type == "local_password",
+                )
+            )
+            if (
+                existing_user_local is not None
+                and _norm_str(existing_user_local.username) != auth_email
+            ):
+                raise ValueError(
+                    f"目标用户 {user.id} 已绑定另一本地账号 {existing_user_local.username}，"
+                    f"与 {auth_email} 冲突。"
+                )
             if local_ident is None:
                 target.add(
                     UserAuthIdentity(
@@ -380,6 +428,13 @@ async def _migrate_org_and_users(
                     UserAuthIdentity.auth_type == auth_type,
                 )
             )
+            if ext_ident is not None and (
+                _norm_str(ext_ident.issuer) != issuer or _norm_str(ext_ident.subject) != subject
+            ):
+                raise ValueError(
+                    f"目标用户 {user.id} 已绑定另一 {auth_type} 主体 "
+                    f"{ext_ident.issuer}:{ext_ident.subject}，与源用户 id={uid} 冲突。"
+                )
             if ext_ident is None:
                 target.add(
                     UserAuthIdentity(
@@ -675,11 +730,13 @@ async def _migrate_content_tables(
         raw_author = arow.get("author_user_id")
         author_uid = user_id_map.get(int(raw_author)) if raw_author is not None else None
         body = str(arow.get("body_markdown") or "")
-        for src_id, dst_id in asset_id_remap.items():
-            if src_id != dst_id:
-                body = body.replace(
-                    f"/api/v1/news/assets/{src_id}", f"/api/v1/news/assets/{dst_id}"
-                )
+        if asset_id_remap and body:
+            body = _ASSET_LINK_RE.sub(
+                lambda m: (
+                    f"/api/v1/news/assets/{asset_id_remap.get(int(m.group(1)), m.group(1))}"
+                ),
+                body,
+            )
 
         art = await target.get(NewsArticle, aid)
         if art is None:
@@ -910,29 +967,37 @@ async def _migrate_interactions_and_audit(
         action_val = _norm_str(arow.get("action")) or "unknown"
         req_id_val = _norm_str(arow.get("request_id")) or "-"
         created_val = _coerce_dt(arow.get("created_at"), fallback=now) or now
+        raw_actor = arow.get("actor_user_id")
+        actor_uid = user_id_map.get(int(raw_actor)) if raw_actor is not None else None
+        actor_name_val = _norm_str(arow.get("actor_name")) or None
+        obj_type_val = _norm_str(arow.get("object_type")) or None
+        obj_id_val = _norm_str(arow.get("object_id")) or None
+        res_val = _norm_str(arow.get("result"))
+        if res_val not in ("success", "failed", "denied"):
+            res_val = "success"
         existing_audit = await target.scalar(
             select(AuditLog.id).where(
                 AuditLog.action == action_val,
                 AuditLog.request_id == req_id_val,
                 AuditLog.created_at == created_val,
+                AuditLog.actor_user_id == actor_uid,
+                AuditLog.actor_name == actor_name_val,
+                AuditLog.object_type == obj_type_val,
+                AuditLog.object_id == obj_id_val,
+                AuditLog.result == res_val,
             )
         )
         if existing_audit is not None:
             continue
-        raw_actor = arow.get("actor_user_id")
-        actor_uid = user_id_map.get(int(raw_actor)) if raw_actor is not None else None
         detail = _coerce_json(arow.get("detail"), {})
         if not isinstance(detail, dict):
             detail = {"value": detail}
-        res_val = _norm_str(arow.get("result"))
-        if res_val not in ("success", "failed", "denied"):
-            res_val = "success"
         audit_row = AuditLog(
             actor_user_id=actor_uid,
-            actor_name=_norm_str(arow.get("actor_name")) or None,
+            actor_name=actor_name_val,
             action=action_val,
-            object_type=_norm_str(arow.get("object_type")) or None,
-            object_id=_norm_str(arow.get("object_id")) or None,
+            object_type=obj_type_val,
+            object_id=obj_id_val,
             result=res_val,
             request_id=req_id_val,
             ip=_norm_str(arow.get("ip")) or None,
