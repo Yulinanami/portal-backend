@@ -293,6 +293,12 @@
 - **验证结果**：DB 查询确认 `compute.base_url=https://aist.ai.izaas.cn`；容器重建后 `printenv` 五项 AIStation 变量符合预期；容器内用应用自身客户端以域名基址实测——登录成功（token 36 字节），`/iresource/v1/train/job-statistic-info` 返回真实数据（五项均为 0）。
 - **遗留与下一步**：`AISTATION_TLS_VERIFY=false` 仍在（数据侧 `32002` 自签），取得 CA 后改回 `true` + `AISTATION_CA_FILE`；`AISTATION_API_BASE` 维持 `https://192.168.201.2:32002`（域名不代理北向接口）。
 
+### `2026-11-27` — Step 26：新增独立 `DOCS_ENABLED` 开关
+- **背景**：`APP_ENV=prod` 时 `docs_url`/`redoc_url`/`openapi_url` 被硬编码关闭，排障时无法查看接口文档；直接切 `APP_ENV=dev` 会连带关闭 prod 的强密钥守卫。
+- **完成项**：`core/config.py` 新增 `docs_enabled: bool = False`；`main.py` 改为 `docs_on = not cfg.is_prod or cfg.docs_enabled` 统一决定三个路由；`.env.example` 补充 `DOCS_ENABLED=false` 与说明；本机 `.env` 置 `true`。
+- **配置/迁移/接口变更**：新增环境变量 `DOCS_ENABLED`（默认 `false`，`dev`/`test` 行为不变）。**`/docs`、`/redoc`、`/openapi.json` 无鉴权**，开启即暴露全部路由与 schema，生产需显式开启并自行评估暴露风险。
+- **验证结果**：`ruff` 通过；`mypy src` 通过（74 source files）；`pytest -q` 24 passed；重建后 `https://127.0.0.1:8806/docs`、`/redoc`、`/openapi.json`、`/healthz` 均 200；容器内构造两种配置核对路由表——`prod + false` 为 `[]`，`prod + true` 为四个文档路由，无需反复重建验证。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

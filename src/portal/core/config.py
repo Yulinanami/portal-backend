@@ -35,6 +35,7 @@ class Settings(BaseSettings):
 
     # --- 基础与安全 ---
     app_env: Literal["dev", "test", "prod"] = "prod"
+    docs_enabled: bool = False
     portal_secret_key: str = Field(default=DEFAULT_INSECURE_SECRET)
     cookie_secure: bool = True
     allowed_origins: str = ""

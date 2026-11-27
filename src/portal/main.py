@@ -56,12 +56,13 @@ def create_app(
 ) -> FastAPI:
     """构建 AI4S 统一门户新后端 FastAPI 应用实例。"""
     cfg = settings or get_settings()
+    docs_on = not cfg.is_prod or cfg.docs_enabled
     app = FastAPI(
         title="AI4S Portal Backend",
         version=__version__,
-        docs_url=None if cfg.is_prod else "/docs",
-        redoc_url=None if cfg.is_prod else "/redoc",
-        openapi_url=None if cfg.is_prod else "/openapi.json",
+        docs_url="/docs" if docs_on else None,
+        redoc_url="/redoc" if docs_on else None,
+        openapi_url="/openapi.json" if docs_on else None,
         lifespan=_default_lifespan if manage_lifespan else None,
     )
     app.state.settings = cfg
