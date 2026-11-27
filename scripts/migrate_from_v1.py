@@ -277,7 +277,7 @@ async def _migrate_org_and_users(
             stats.users_skipped_demo += 1
             continue
         has_emp = bool(_norm_str(row.get("employee_no")))
-        has_local = bool(_norm_str(row.get("auth_email")))
+        has_local = bool(_norm_str(row.get("auth_email")) and _norm_str(row.get("hashed_password")))
         has_sso = bool(_norm_str(row.get("issuer")) and _norm_str(row.get("subject")))
         if not (has_emp or has_local or has_sso):
             missing_ident_ids.append(int(row["id"]))

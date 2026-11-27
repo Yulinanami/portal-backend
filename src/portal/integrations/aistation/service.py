@@ -784,6 +784,8 @@ async def fetch_compute_jobs_or_services(
                 owner_val = str(
                     r.get("userName") or r.get("account") or r.get("userAccount") or ""
                 )
+                if not is_super and owner_val not in (emp, user.name, str(user.id)):
+                    owner_val = emp
                 items.append(
                     {
                         "id": str(r.get("appId") or r.get("id") or ""),

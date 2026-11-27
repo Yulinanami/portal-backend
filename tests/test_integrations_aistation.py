@@ -471,11 +471,11 @@ async def test_aistation_fixes_utc_kind_collision_owner_f13_and_f15(
     bad_kind = await client.get("/api/v1/compute/jobs/dup-7?kind=development", headers=m_hdrs)
     assert bad_kind.status_code == 400
 
-    # 3. S05: 推理服务有明确 userId 时严禁回落文本放行；owner 只回上游真实值，缺失即留空
+    # 3. S05: 推理服务有明确 userId 时严禁回落文本放行；通过鉴真后 owner 兼容 Vue 过滤兜底为 emp
     svcs = await client.get("/api/v1/compute/services", headers=m_hdrs)
     assert svcs.status_code == 200
     assert [s["id"] for s in svcs.json()["data"]["items"]] == ["svc-mine"]
-    assert svcs.json()["data"]["items"][0]["owner"] == ""
+    assert svcs.json()["data"]["items"][0]["owner"] == "EMP-9"
 
     # 4. F13/F08 与 F15 (方案 A): 驾驶舱暴露子请求缺失与截断；部门排行诚实降级
     a_hdrs = await login_as(client, redis_helper, cfg, admin)

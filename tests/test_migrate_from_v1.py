@@ -423,7 +423,7 @@ async def test_migrate_from_v1_rejects_weak_and_conflicting_identities_and_fixes
     """验证无业务标识中止、多身份冲突中止、审计日志防误去重与正文素材单遍正则替换。"""
     secret = "migration-test-secret-key-at-least-32-chars"
 
-    # 1. 三项业务标识全空时直接报错，防止重跑复制用户
+    # 1. 三项业务标识全空（含仅有 auth_email 无密码哈希的残缺账号）直接报错，防止重跑复制
     weak_src = tmp_path / "weak_src.db"
     weak_dst = tmp_path / "weak_dst.db"
     _create_v1_source_db(weak_src)
@@ -432,8 +432,10 @@ async def test_migrate_from_v1_rejects_weak_and_conflicting_identities_and_fixes
     conn.execute(
         "INSERT INTO portal_users VALUES "
         "(9, NULL, NULL, NULL, '无标老用户', NULL, 1, 1, 'researcher', 'active', "
-        "1, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 1)",
-        (ts, ts, ts),
+        "1, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 1), "
+        "(10, NULL, NULL, NULL, '空密码邮箱用户', NULL, 1, 1, 'researcher', 'active', "
+        "1, 1, ?, ?, ?, 'nopass@local', NULL, NULL, NULL, 1)",
+        (ts, ts, ts, ts, ts, ts),
     )
     conn.commit()
     conn.close()
@@ -441,7 +443,7 @@ async def test_migrate_from_v1_rejects_weak_and_conflicting_identities_and_fixes
     async with eng_w.begin() as c:
         await c.run_sync(Base.metadata.create_all)
     await eng_w.dispose()
-    with pytest.raises(ValueError, match="缺少业务身份标识"):
+    with pytest.raises(ValueError, match=r"\[9, 10\]"):
         await migrate_v1_to_v2(
             source_url=f"sqlite+aiosqlite:///{weak_src}",
             target_url=f"sqlite+aiosqlite:///{weak_dst}",
