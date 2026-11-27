@@ -265,6 +265,34 @@
 - **配置/迁移/接口变更**：无。
 - **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed（含登录 429 用例）。
 
+### `2026-11-27` — Step 23：配置去 IP 化，内部服务改用域名
+- **背景**：排查算力页「横杠」时确认 AIStation 是自签证书、`AISTATION_API_BASE` 为裸 IP，请求在 TLS 握手即失败。用户要求「URL 有域名的就用域名」。
+- **探活结论**（容器内实测）：`aist.ai.izaas.cn` 上 `/api/idam/v1/security/secret` 返回 200（登录接口走域名可用），但 `/iresource/v1/*`、`/imonitor/v1/*` 均为 nginx `404 text/html`（域名不代理北向接口）；`msso-bridge.izaas.cn/authorize` 返回 400 登录失败页、`/dify/session` 返回 `403 {"error":"forbidden"}`，路径均存在。
+- **完成项**：
+  - `.env`：`AISTATION_BASE`、`AISTATION_PORTAL_BASE` 由 `https://192.168.201.2:32206` 改为 `https://aist.ai.izaas.cn`；`BRIDGE_AUTHORIZE`、`DIFY_SESSION_ENDPOINT` 由 `http://192.168.200.136:8801/*` 改为 `https://msso-bridge.izaas.cn/*`；`NEWAPI_ADMIN_LOGIN_URL` 由 `http://192.168.200.136:3001/sign-in` 改为 `https://llm.ai.izaas.cn/sign-in`。
+  - `core/config.py`：同步 `oidc_issuer`、`bridge_authorize`、`dify_session_endpoint` 三个默认值，避免缺键时退回 IP。
+  - `.env.example`：同步上述三项（`OIDC_ISSUER`、`BRIDGE_AUTHORIZE`、`DIFY_SESSION_ENDPOINT`）。
+  - 保留 `AISTATION_API_BASE=https://192.168.201.2:32002`：域名不代理北向接口，改域名会 404。
+- **配置/迁移/接口变更**：仅环境变量取值与默认值，无表结构、HTTP 契约变更。
+- **验证结果**：`ruff` 通过；`mypy` 通过（74 source files）；`pytest -q` 24 passed；容器按新 `.env` 重建后 `docker exec … printenv` 确认七项取值已生效，4 个容器 healthy。
+- **遗留与下一步**：本次只解决了 AIStation **登录侧**证书（域名证书受信）；数据侧 `32002` 仍是自签证书，`/iresource/*`、`/imonitor/*` 依旧 `CERTIFICATE_VERIFY_FAILED`，算力页指标仍为 `null`（前端显示「—」）。仍需二选一：取 CA 配 `AISTATION_CA_FILE`，或经确认后设 `AISTATION_TLS_VERIFY=false`。原后端 `src/demo_backend/aistation.py:63-65` 是直接 `CERT_NONE` 跳过校验，可作对照。
+
+### `2026-11-27` — Step 24：关闭 AIStation TLS 校验并实测取数
+- **背景**：Step 23 后数据侧 `32002` 仍为自签证书，`/iresource/*` 全部 `CERTIFICATE_VERIFY_FAILED`，算力页指标为 `null`。经用户明确同意，关闭该校验（与 `AGENTS.md` 原「不关闭 AIStation TLS 校验」口径冲突，以本次确认为准，取到 CA 后应改回）。
+- **完成项**：`.env` 新增 `AISTATION_TLS_VERIFY=false`；容器按新环境变量重建。
+- **验证结果**：容器内用应用自身 `AsyncAIStationClient` 实测（非旁路脚本）——`tls_verify=False`、`verify resolved to=False`；`get_token()` 登录成功（token 36 字节）；`/iresource/v1/train/job-statistic-info` 返回真实数据 `{unTerminatedNum:0, running:0, pending:0, homePageRunning:0, cpuNum:0, acceleratorCardNum:0}`。即平台当前确实无运行/排队训练任务，页面应显示 `0` 而非「—」。
+- **发现（未处理，待确认）**：`platforms` 表中 `compute.base_url` 仍为 `https://192.168.201.2:32206`，`resolve_runtime_endpoints` 用 DB 值覆盖 `.env`，因此 Step 23 改的 `AISTATION_PORTAL_BASE` 对运行时不生效；`AISTATION_SSO_ENTRY` 同为该 IP，且 `_validate_start_entry` 要求入口与 base 同源，两者必须成对修改。
+- **遗留与下一步**：取得 CA 后回滚为 `AISTATION_TLS_VERIFY=true` + `AISTATION_CA_FILE`；待确认是否把 DB `platforms.compute.base_url` 与 `AISTATION_SSO_ENTRY` 一并改为域名 `https://aist.ai.izaas.cn`。
+
+### `2026-11-27` — Step 25：算力平台运行时基址去 IP（DB + 环境变量成对修改）
+- **背景**：Step 23 只改了 `.env`，但 `resolve_runtime_endpoints` 优先取 `platforms` 表，`compute.base_url` 仍是 `https://192.168.201.2:32206`，域名改动在运行时未生效。
+- **完成项**：
+  - `platforms` 表 `code='compute'` 的 `base_url` 由 `https://192.168.201.2:32206` 改为 `https://aist.ai.izaas.cn`（`entry_url` 为 NULL 未动，`row_version` 未改）。
+  - `.env` 的 `AISTATION_SSO_ENTRY` 同步改为 `https://aist.ai.izaas.cn/api/idam/v1/sso/login`——`_validate_start_entry`（`auth/sso_platforms.py:93`）要求入口与 base 同源，两者必须成对修改。
+  - 删除 Redis `portal:config:snapshot`（键本已不存在，返回 0），避免 5 分钟内平台卡片仍显示旧 IP。
+- **验证结果**：DB 查询确认 `compute.base_url=https://aist.ai.izaas.cn`；容器重建后 `printenv` 五项 AIStation 变量符合预期；容器内用应用自身客户端以域名基址实测——登录成功（token 36 字节），`/iresource/v1/train/job-statistic-info` 返回真实数据（五项均为 0）。
+- **遗留与下一步**：`AISTATION_TLS_VERIFY=false` 仍在（数据侧 `32002` 自签），取得 CA 后改回 `true` + `AISTATION_CA_FILE`；`AISTATION_API_BASE` 维持 `https://192.168.201.2:32002`（域名不代理北向接口）。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

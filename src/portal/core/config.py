@@ -60,7 +60,7 @@ class Settings(BaseSettings):
 
     # --- 门户认证（外部 OIDC 桥 / MSSO） ---
     auth_mode: Literal["oidc", "msso"] = "oidc"
-    oidc_issuer: str = "http://192.168.200.136:8801"
+    oidc_issuer: str = "https://msso-bridge.izaas.cn"
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
     oidc_redirect_uri: str = "https://127.0.0.1:8806/sso/callback"
@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     newapi_base: str = "https://llm.ai.izaas.cn"
     newapi_client_id: str = ""
     newapi_redirect: str = ""
-    bridge_authorize: str = "http://192.168.200.136:8801/authorize"
+    bridge_authorize: str = "https://msso-bridge.izaas.cn/authorize"
     newapi_admin_username: str = ""
     newapi_admin_password: str = ""
     newapi_admin_token: str = ""
@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     # --- 智能体广场（Dify） ---
     dify_base: str = "https://dify.ai.izaas.cn"
     dify_sso_entry: str = ""
-    dify_session_endpoint: str = "http://192.168.200.136:8801/dify/session"
+    dify_session_endpoint: str = "https://msso-bridge.izaas.cn/dify/session"
     dify_session_secret: str = ""
     dify_sso_bridge: str = ""
     dify_sso_secret: str = ""
