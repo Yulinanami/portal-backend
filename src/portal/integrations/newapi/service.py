@@ -59,6 +59,18 @@ def _personal_token_hint(exc: HTTPException) -> str | None:
     return None
 
 
+def _raise_mapped_personal_error(exc: HTTPException, *, detail_403: str = "") -> None:
+    """统一收敛个人令牌异常，严禁透传上游 401 触发前端门户会话退出。"""
+    hint = _personal_token_hint(exc)
+    if hint:
+        raise HTTPException(400, hint) from exc
+    if exc.status_code == 401:
+        raise HTTPException(403, "NewAPI：当前账户的访问令牌无效或已过期。") from exc
+    if detail_403 and exc.status_code == 403:
+        raise HTTPException(403, detail_403) from exc
+    raise exc
+
+
 def mask_token_key(value: Any) -> str:
     raw = str(value or "")
     if not raw or "*" in raw:
@@ -1196,10 +1208,7 @@ async def export_model_logs_csv(
             use_cache=False,
         )
     except HTTPException as exc:
-        hint = _personal_token_hint(exc)
-        if hint:
-            raise HTTPException(400, hint) from exc
-        raise
+        _raise_mapped_personal_error(exc)
 
     try:
         lines = [
@@ -1229,25 +1238,30 @@ async def list_model_keys(
     client = await build_newapi_client(
         session, user=user, settings=settings, redis_helper=redis_helper, bypass_cache=True
     )
+    from portal.core.pagination import parse_page_args
+
+    page, size = parse_page_args(params.get("page", 1), params.get("page_size", 20))
     try:
         await client.verify_personal_token(use_cache=False)
+        res = await client.personal_get_or_post(
+            "/api/token/",
+            params={"p": page, "page_size": size},
+            use_cache=False,
+        )
     except HTTPException as exc:
         hint = _personal_token_hint(exc)
-        if hint:
+        if hint or exc.status_code in (401, 403):
             return build_result_meta(
-                {"items": [], "total": 0, "state": "not_connected", "message": hint},
+                {
+                    "items": [],
+                    "total": 0,
+                    "state": "not_connected",
+                    "message": hint or "个人令牌不可用或已失效，请在门户重新填写。",
+                },
                 "newapi",
             )
         raise
 
-    from portal.core.pagination import parse_page_args
-
-    page, size = parse_page_args(params.get("page", 1), params.get("page_size", 20))
-    res = await client.personal_get_or_post(
-        "/api/token/",
-        params={"p": page, "page_size": size},
-        use_cache=False,
-    )
     val = res.get("data")
     items = [
         {
@@ -1304,14 +1318,9 @@ async def create_model_key(
             use_cache=False,
         )
     except HTTPException as exc:
-        hint = _personal_token_hint(exc)
-        if hint:
-            raise HTTPException(400, hint) from exc
-        if exc.status_code == 401:
-            raise HTTPException(403, "NewAPI：当前账户的访问令牌无效或已过期。") from exc
         if exc.status_code == 504:
             raise HTTPException(504, "NewAPI 请求超时。请先刷新密钥列表确认结果。") from exc
-        raise
+        _raise_mapped_personal_error(exc)
     return build_result_meta({"name": name}, "newapi")
 
 
@@ -1336,18 +1345,12 @@ async def reveal_model_key(
             use_cache=False,
         )
     except HTTPException as exc:
-        hint = _personal_token_hint(exc)
-        if hint:
-            raise HTTPException(400, hint) from exc
-        # 上游 401/403 统一返回 403，严禁透传 401 触发前端门户会话退出。
-        if exc.status_code == 401:
-            raise HTTPException(403, "NewAPI：当前账户的访问令牌无效或已过期。") from exc
-        if exc.status_code == 403:
-            raise HTTPException(
-                403,
-                f"{exc.detail} 请核对账户绑定及访问令牌的 profile:read 和 api_key:reveal 权限。",
-            ) from exc
-        raise
+        _raise_mapped_personal_error(
+            exc,
+            detail_403=(
+                f"{exc.detail} 请核对账户绑定及访问令牌的 profile:read 和 api_key:reveal 权限。"
+            ),
+        )
 
     data = resp.get("data")
     key_val = data.get("key") if isinstance(data, dict) else None

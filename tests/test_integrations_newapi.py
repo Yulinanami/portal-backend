@@ -301,6 +301,11 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
     )
     assert cat_fallback.status_code == 200
     assert "个人令牌不可用" in cat_fallback.json()["data"]["message"]
+    keys_degraded = await client.get("/api/v1/model/keys", headers=m_hdrs)
+    assert keys_degraded.status_code == 200
+    assert keys_degraded.json()["data"]["state"] == "not_connected"
+    export_403 = await client.get("/api/v1/model/logs/export", headers=m_hdrs)
+    assert export_403.status_code == 403
     personal_self_ok = True
 
     # 4. 密钥创建（字节上限校验）与明文揭示（401 映射为 403）
@@ -341,3 +346,7 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
     assert overview["summary"]["success_rate"] == 99.5
     assert overview["tokens"]["total"] == 1000
     assert len(overview["trend"]) == 1
+
+    pers_sa = await client.get("/api/v1/personal/overview?days=7", headers=sa_hdrs)
+    assert pers_sa.status_code == 200
+    assert pers_sa.json()["data"]["newapi"]["scope"] == "platform"

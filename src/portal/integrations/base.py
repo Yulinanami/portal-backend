@@ -417,6 +417,17 @@ async def fetch_integration_json(
         raise IntegrationUnavailableError(str(exc.detail)) from exc
 
 
+def resolve_integration_scope(user: Any, raw_scope: str | None) -> str:
+    """校验并返回集成查询范围：非管理员禁传 platform；super_admin 缺省自动查全站。"""
+    scope = (raw_scope or "").strip()
+    role_code = getattr(user, "role_code", "")
+    if scope == "platform" and role_code not in ("admin", "super_admin"):
+        raise HTTPException(403, "仅管理员可以执行此操作。")
+    if role_code == "super_admin" and not scope:
+        return "platform"
+    return scope or "authorized"
+
+
 def scope_query(*, scope: str, employee_no: str | None) -> dict[str, str] | None:
     """按范围生成上游查询参数：平台范围传 `scope=platform`，本人范围传 `user=院工号`。"""
     if scope == "platform":

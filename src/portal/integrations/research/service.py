@@ -19,6 +19,7 @@ from portal.integrations.base import (
     fetch_integration_pages,
     format_upstream_minute,
     needs_employee_no,
+    resolve_integration_scope,
     scope_label,
     scope_query,
     task_state,
@@ -97,20 +98,23 @@ async def fetch_overview(
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
     """科研助手概览：文献统计与文献列表并行读取，按范围参数区分平台/本人。"""
+    resolved_scope = resolve_integration_scope(user, scope)
+    resolved_label = scope_label(resolved_scope)
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("research") or settings.research_base
     token = settings.research_token.strip()
     if not token:
-        return _empty_payload("科研助手集成令牌尚未配置，当前展示空状态。")
+        return _empty_payload("科研助手集成令牌尚未配置，当前展示空状态。", scope=resolved_label)
     employee_no = user.employee_no if user is not None else None
-    if needs_employee_no(scope=scope, employee_no=employee_no):
+    if needs_employee_no(scope=resolved_scope, employee_no=employee_no):
         return _empty_payload(
             "当前账号未绑定院工号，无法读取本人范围的科研数据。",
             state="missing_employee_no",
             missing_field="employee_no",
+            scope=resolved_label,
         )
 
-    scope_params = scope_query(scope=scope, employee_no=employee_no)
+    scope_params = scope_query(scope=resolved_scope, employee_no=employee_no)
     try:
         stats, listing = await asyncio.gather(
             fetch_integration_json(
@@ -135,7 +139,7 @@ async def fetch_overview(
             ),
         )
     except IntegrationUnavailableError as exc:
-        return _empty_payload(f"科研助手暂未连通：{exc}")
+        return _empty_payload(f"科研助手暂未连通：{exc}", scope=resolved_label)
 
     daily_rows = stats.get("daily") or []
     snapshots = [
@@ -224,7 +228,7 @@ async def fetch_overview(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": scope_label(scope),
+            "scope": resolved_label,
             "state": "ready",
             "sources": ["research"],
             "missing_fields": [],
@@ -245,13 +249,14 @@ async def fetch_tasks(
     max_pages: int = 2,
 ) -> list[dict[str, Any]]:
     """读取科研任务（按游标续页）并映射为门户个人记录结构；未配置令牌返回空列表。"""
+    resolved_scope = resolve_integration_scope(user, scope)
     token = settings.research_token.strip()
     if not token:
         return []
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("research") or settings.research_base
     scope_params = scope_query(
-        scope=scope,
+        scope=resolved_scope,
         employee_no=user.employee_no if user is not None else None,
     )
     res = await fetch_integration_pages(

@@ -16,7 +16,11 @@ from portal.core.db import format_cst_date, utcnow_naive
 from portal.core.pagination import parse_page_args
 from portal.core.redis import RedisHelper
 from portal.db.models import AuditLog, Notification, User
-from portal.integrations.base import IntegrationUnavailableError, needs_employee_no
+from portal.integrations.base import (
+    IntegrationUnavailableError,
+    needs_employee_no,
+    resolve_integration_scope,
+)
 from portal.integrations.datahub.service import fetch_tasks as data_tasks
 from portal.integrations.research.service import fetch_tasks as research_tasks
 
@@ -295,13 +299,14 @@ async def fetch_personal_records(
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
     """组合科研与数据两端的任务记录（协议细节由各集成包负责）。"""
+    resolved_scope = resolve_integration_scope(user, scope)
     employee_no = user.employee_no if user is not None else None
-    if needs_employee_no(scope=scope, employee_no=employee_no):
+    if needs_employee_no(scope=resolved_scope, employee_no=employee_no):
         return {
             "items": [],
             "summary": {"records": 0, "results": 0},
             "state": "missing_employee_no",
-            "scope": scope or "self",
+            "scope": "self",
             "message": "当前账号未绑定院工号，无法读取本人范围的办理记录。",
         }
 
@@ -322,7 +327,7 @@ async def fetch_personal_records(
                 await fetcher(
                     session=session,
                     user=user,
-                    scope=scope,
+                    scope=resolved_scope,
                     settings=settings,
                     redis_helper=redis_helper,
                     owner_person_id=owner,
@@ -341,8 +346,64 @@ async def fetch_personal_records(
             "results": sum(1 for record in items if record["result"]),
         },
         "state": state,
-        "scope": "platform" if scope == "platform" else "self",
+        "scope": "platform" if resolved_scope == "platform" else "self",
         "message": "；".join(errors),
+    }
+
+
+async def _personal_research_overview(
+    *,
+    session: AsyncSession,
+    actor: User,
+    effective_scope: str,
+    res_scope: str,
+    settings: Settings,
+    redis_helper: RedisHelper,
+    bypass_cache: bool,
+) -> dict[str, Any]:
+    if not settings.research_token.strip():
+        return {
+            "state": "not_connected",
+            "scope": res_scope,
+            "records": [],
+            "summary": {"records": 0},
+            "coverage": "科研助手集成令牌尚未配置，当前展示空状态。",
+        }
+    if needs_employee_no(scope=effective_scope, employee_no=actor.employee_no):
+        return {
+            "state": "missing_employee_no",
+            "scope": res_scope,
+            "records": [],
+            "summary": {"records": 0},
+            "coverage": "当前账号未绑定院工号，无法读取本人范围的科研记录。",
+        }
+    try:
+        items = await research_tasks(
+            session=session,
+            user=actor,
+            scope=effective_scope,
+            settings=settings,
+            redis_helper=redis_helper,
+            owner_person_id=str(actor.id),
+            bypass_cache=bypass_cache,
+        )
+    except IntegrationUnavailableError as exc:
+        return {
+            "state": "not_connected",
+            "scope": res_scope,
+            "records": [],
+            "summary": {"records": 0},
+            "coverage": f"科研助手暂未连通：{exc}",
+        }
+    return {
+        "state": "ready" if items else "empty",
+        "scope": res_scope,
+        "records": items,
+        "summary": {
+            "records": len(items),
+            "results": sum(1 for record in items if record["result"]),
+        },
+        "coverage": "数据来自科研助手实时集成记录。",
     }
 
 
@@ -356,9 +417,11 @@ async def personal_overview_payload(
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
+    effective_scope = resolve_integration_scope(actor, "")
+    res_scope = "platform" if effective_scope == "platform" else "self"
     newapi_data: dict[str, Any] = {
         "state": "not_connected",
-        "scope": "self",
+        "scope": res_scope,
         "message": "模型服务适配器尚未挂载或未绑定令牌。",
     }
     dify_data: dict[str, Any] = {
@@ -381,13 +444,13 @@ async def personal_overview_payload(
             newapi_data = {
                 **newapi_res,
                 "state": (newapi_res.get("_meta") or {}).get("state", "ready"),
-                "scope": "self",
+                "scope": res_scope,
                 "message": newapi_res.get("message", ""),
             }
         except HTTPException as exc:
             newapi_data = {
                 "state": "forbidden" if exc.status_code in (401, 403) else "failed",
-                "scope": "self",
+                "scope": res_scope,
                 "message": str(exc.detail),
             }
 
@@ -414,16 +477,19 @@ async def personal_overview_payload(
                 "message": str(exc.detail),
             }
 
+    research_data = await _personal_research_overview(
+        session=session,
+        actor=actor,
+        effective_scope=effective_scope,
+        res_scope=res_scope,
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bypass_cache,
+    )
     return {
         "newapi": newapi_data,
-        "research": {
-            "state": "empty",
-            "scope": "self",
-            "records": [],
-            "summary": {"records": 0},
-            "coverage": "仅读取科研助手实时集成记录（无本地演示预设）",
-        },
+        "research": research_data,
         "dify": dify_data,
-        "records": [],
-        "actual_scope": "self",
+        "records": research_data["records"],
+        "actual_scope": res_scope,
     }

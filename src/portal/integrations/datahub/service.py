@@ -20,6 +20,7 @@ from portal.integrations.base import (
     fetch_integration_pages,
     format_upstream_minute,
     needs_employee_no,
+    resolve_integration_scope,
     scope_label,
     scope_query,
     task_state,
@@ -99,20 +100,25 @@ async def fetch_statistics(
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
     """数据加工统计：日汇总与加工动态并行读取，按范围参数区分平台/本人。"""
+    resolved_scope = resolve_integration_scope(user, scope)
+    resolved_label = scope_label(resolved_scope)
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
     token = settings.datahub_token.strip()
     if not token:
-        return _empty_statistics_payload("数据加工平台集成令牌尚未配置，当前展示空状态。")
+        return _empty_statistics_payload(
+            "数据加工平台集成令牌尚未配置，当前展示空状态。", scope=resolved_label
+        )
     employee_no = user.employee_no if user is not None else None
-    if needs_employee_no(scope=scope, employee_no=employee_no):
+    if needs_employee_no(scope=resolved_scope, employee_no=employee_no):
         return _empty_statistics_payload(
             "当前账号未绑定院工号，无法读取本人范围的数据加工统计。",
             state="missing_employee_no",
             missing_field="employee_no",
+            scope=resolved_label,
         )
 
-    scope_params = scope_query(scope=scope, employee_no=employee_no)
+    scope_params = scope_query(scope=resolved_scope, employee_no=employee_no)
     try:
         stats_res, acts_res = await asyncio.gather(
             fetch_integration_json(
@@ -140,6 +146,7 @@ async def fetch_statistics(
         return _empty_statistics_payload(
             f"数据加工平台暂未连通：{exc}",
             missing_field="datahub_unavailable",
+            scope=resolved_label,
         )
 
     daily = [
@@ -189,7 +196,7 @@ async def fetch_statistics(
         "_meta": {
             "data_origin": "api",
             "storage": "upstream",
-            "scope": scope_label(scope),
+            "scope": resolved_label,
             "state": "ready",
             "sources": ["datahub"],
             "missing_fields": [],
@@ -207,7 +214,8 @@ async def fetch_catalog(
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
-    """数据集目录：一次取满上游单页后在门户侧做筛选与分页。"""
+    """数据集目录：按权限与范围拉取上游分页并在门户侧筛选分页。"""
+    resolved_scope = resolve_integration_scope(user, str(params.get("scope") or ""))
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
     token = settings.datahub_token.strip()
@@ -219,15 +227,14 @@ async def fetch_catalog(
         paged["message"] = "数据加工平台集成令牌尚未配置，当前无数据集记录。"
         return paged
 
-    platform_scope = params.get("scope") == "platform"
     employee_no = user.employee_no if user is not None else None
-    if not platform_scope and (employee_no or "").strip() == "":
+    if needs_employee_no(scope=resolved_scope, employee_no=employee_no):
         paged = slice_page([], page=page, page_size=page_size)
         paged["state"] = "missing_employee_no"
         paged["message"] = "当前账号未绑定院工号，无法读取本人范围的数据集目录。"
         return paged
 
-    query = {"scope": "platform"} if platform_scope else {"user": (employee_no or "").strip()}
+    query = scope_query(scope=resolved_scope, employee_no=employee_no)
     try:
         res = await fetch_integration_pages(
             system=SYSTEM,
@@ -298,13 +305,14 @@ async def fetch_tasks(
     max_pages: int = 3,
 ) -> list[dict[str, Any]]:
     """读取数据加工任务（按游标续页）并映射为门户个人记录结构；未配置令牌返回空列表。"""
+    resolved_scope = resolve_integration_scope(user, scope)
     token = settings.datahub_token.strip()
     if not token:
         return []
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
     scope_params = scope_query(
-        scope=scope,
+        scope=resolved_scope,
         employee_no=user.employee_no if user is not None else None,
     )
     res = await fetch_integration_pages(

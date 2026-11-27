@@ -230,10 +230,12 @@ async def test_research_and_datahub_configured_integration_endpoints(
     cfg.datahub_token = "data-tok"
 
     async with factory() as s:
+        sadmin = User(employee_no=None, name="科研超管", role_code="super_admin", status="active")
         member = User(employee_no="EMP-R2", name="科研2", role_code="member", status="active")
-        s.add(member)
+        s.add_all([sadmin, member])
         await s.commit()
 
+    recorded_qs: list[tuple[str, dict[str, list[str]]]] = []
     orig_request = httpx.AsyncClient.request
 
     async def fake_request(
@@ -246,6 +248,10 @@ async def test_research_and_datahub_configured_integration_endpoints(
         if parsed.netloc in ("", "portal.test"):
             return await orig_request(_self, method, url, **kwargs)
         req = httpx.Request(method, str(url))
+        qs = parse_qs(parsed.query)
+        for k, v in (kwargs.get("params") or {}).items():
+            qs[str(k)] = [str(v)]
+        recorded_qs.append((parsed.path, qs))
         hdrs = {str(k).lower(): str(v) for k, v in (kwargs.get("headers") or {}).items()}
         if parsed.netloc == "research.ai.izaas.cn":
             assert hdrs.get("authorization") == "Bearer res-tok"
@@ -282,6 +288,24 @@ async def test_research_and_datahub_configured_integration_endpoints(
                                 "source_channel": "pdf",
                                 "compile_status": "compiled",
                                 "updated_at": "2026-11-26",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
+            if parsed.path == "/integration/v1/research/tasks":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "task_id": "rt-1",
+                                "title": "方法学润色",
+                                "capability": "polish",
+                                "status": "succeeded",
+                                "has_result": True,
+                                "processed_items": 3,
+                                "updated_at": "2026-11-26T10:00:00+08:00",
                             }
                         ]
                     },
@@ -330,15 +354,46 @@ async def test_research_and_datahub_configured_integration_endpoints(
                     },
                     request=req,
                 )
+            if parsed.path == "/integration/v1/data/tasks":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "task_id": "dt-1",
+                                "title": "表型标注",
+                                "type": "annotation",
+                                "status": "succeeded",
+                                "has_result": True,
+                                "processed_items": 5,
+                                "updated_at": "2026-11-26T11:00:00+08:00",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
         raise AssertionError(f"Unexpected integration URL: {method} {url}")
 
     monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
 
     hdrs = await login_as(client, redis_helper, cfg, member)
+    # 非管理员禁止传 scope=platform（S03 / F30）
+    for forbidden_url in (
+        "/api/v1/research/overview?scope=platform",
+        "/api/v1/dashboard/research?scope=platform",
+        "/api/v1/data/statistics?scope=platform",
+        "/api/v1/data/catalog?scope=platform",
+        "/api/v1/personal/records?scope=platform",
+        "/api/v1/personal/home?scope=platform",
+    ):
+        deny = await client.get(forbidden_url, headers=hdrs)
+        assert deny.status_code == 403, forbidden_url
+
     r_ov = await client.get("/api/v1/research/overview?days=7", headers=hdrs)
     assert r_ov.status_code == 200
     assert r_ov.json()["data"]["state"] == "ready"
     assert r_ov.json()["data"]["overview"]["literature"] == 12
+    assert r_ov.json()["data"]["_meta"]["scope"] == "authorized"
 
     d_stat = await client.get("/api/v1/data/statistics?days=7", headers=hdrs)
     assert d_stat.status_code == 200
@@ -348,3 +403,24 @@ async def test_research_and_datahub_configured_integration_endpoints(
     d_cat = await client.get("/api/v1/data/catalog", headers=hdrs)
     assert d_cat.status_code == 200
     assert d_cat.json()["data"]["items"][0]["name"] == "水稻表型库"
+
+    # super_admin 即使未绑定工号且未显式传 scope，也默认按 platform 查全站
+    recorded_qs.clear()
+    sa_hdrs = await login_as(client, redis_helper, cfg, sadmin)
+    sa_res = await client.get("/api/v1/research/overview?days=7&refresh=1", headers=sa_hdrs)
+    assert sa_res.status_code == 200
+    assert sa_res.json()["data"]["_meta"]["scope"] == "platform"
+    sa_data = await client.get("/api/v1/data/statistics?days=7&refresh=1", headers=sa_hdrs)
+    assert sa_data.status_code == 200
+    assert sa_data.json()["data"]["_meta"]["scope"] == "platform"
+    sa_rec = await client.get("/api/v1/personal/records?refresh=1", headers=sa_hdrs)
+    assert sa_rec.status_code == 200
+    assert sa_rec.json()["data"]["scope"] == "platform"
+    assert sa_rec.json()["data"]["total"] == 2
+    sa_pers = await client.get("/api/v1/personal/overview?days=7&refresh=1", headers=sa_hdrs)
+    assert sa_pers.status_code == 200
+    assert sa_pers.json()["data"]["actual_scope"] == "platform"
+    assert sa_pers.json()["data"]["newapi"]["scope"] == "platform"
+    assert sa_pers.json()["data"]["research"]["state"] == "ready"
+    assert sa_pers.json()["data"]["research"]["summary"]["records"] == 1
+    assert all(q.get("scope") == ["platform"] for _, q in recorded_qs)
