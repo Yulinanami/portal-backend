@@ -326,6 +326,16 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **29 passed in 30.54s**（含定时/隐藏栏目图片、推理 `userId` 冲突与 `owner` 兜底、`admin_get` `503`、ETL 弱/冲突身份中止、同请求审计与正则重映射新增断言）；`../portal-project` 工作树干净未改动。
 - **遗留与下一步**：`S02` 仍待运维提供 AIStation 自签 CA 后配置 `AISTATION_CA_FILE`；`../portal-project` 前端表现与外置 OIDC 桥保持只读不动。
 
+### `2026-11-28` — Step 29：复盘回调误改项并补齐科研/数据加工 11-27 真实联调口径
+- **背景**：对照旧后端 `demo_backend`、现有 Vue 源码及 11-27 真实联调契约复盘前两轮审评与 git 提交，发现“个人中心误升 `platform` 触发 Datahub 422”、“推理服务去兜底与现有 `ComputePage.vue` 冲突”、“ETL 弱标识未校密码哈希”，以及新后端尚未同步科研/数据加工 11-27 联调补丁等问题，在不引入冗余抽象的前提下完成回调与补齐。
+- **完成项**：
+  1. **个人中心回调 `self` 口径与 `base.py` 公共能力整理**：`integrations/base.py` 抽取共用 `cst_date_window`、校验 `resolve_integration_scope` 合法枚举（非法 `400`），并为 `fetch_integration_json` / `fetch_integration_pages` 扩展 `extra_headers`；`modules/personal/service.py`、`research/service.py` 与 `datahub/service.py` 的 `fetch_tasks` 恢复个人中心 `/personal/home`、`/personal/records`、`/personal/overview`（科研块）严格走 `scope=self` + `user=<工号>`（科研任务附带 `X-On-Behalf-Of` 请求头），管理员传 `scope=platform` 明确报 `400`（非管理员仍 `403`），避免超管无工号打到上游 422；`dify.scope` 如实标注 `authorized`，`actual_scope` 维持 `self`。
+  2. **AIStation 推理 `owner` 兼容与 ETL 密码哈希校验**：`aistation/service.py` 在 `userId` 严格鉴真通过后，若上游文本字段不匹配前端 `[emp, user.name, id]` 过滤则兜底填 `emp`；`scripts/migrate_from_v1.py` 补全 `has_local` 同时校验 `auth_email` 与 `hashed_password` 非空。
+  3. **同步科研助手 & 数据加工 11-27 联调口径**：`research/service.py` 补充 `/statistics` 的 `from/to` 窗口参数与早接入区间回溯、`_daily_increments` 相邻差分还原日增量、`coverage_from` 前置断线（`None`）、`literature` 游标分页与 `/knowledge-pages` 并行读取（缺失温和降级记入 `missing_fields`）；`datahub/service.py` 补充 `from/to`、`coverage_from` 前置断线、`activities` 多页游标翻页（上限 2000 条）与非 `platform` 目录 `status=published`。
+- **配置/迁移/接口变更**：同步更新 [03-接口契约与模块详细设计.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docs/03-接口契约与模块详细设计.md) 个人中心、AIStation 与科研/数据接口口径（无表结构与环境变量变更）。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **29 passed in 41.78s**；`../portal-project` 工作树干净未改动。
+- **遗留与下一步**：`S02` 仍待运维提供 AIStation 自签 CA 后配置 `AISTATION_CA_FILE`；`../portal-project` 保持只读。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
