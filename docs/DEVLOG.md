@@ -315,6 +315,17 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **28 passed in 30.66s**（含 `S03`/`S04`/`S05`/`S09`/`F05`/`F07`/`F08`/`F10`/`F11`/`F13`/`F15`/`F19`/`F29` 新增回归断言）；确认 `../portal-project` 工作树干净未改动。
 - **遗留与下一步**：`S02` 需运维提供 AIStation 自签证书 CA 后配置 `AISTATION_CA_FILE` 并恢复 `AISTATION_TLS_VERIFY=true`；原 `../portal-project` 前端表现与外置 OIDC 桥问题不在本后端修改范围内。
 
+### `2026-11-28` — Step 28：响应代码复核补齐 5 类边界缺陷与稳健性加固
+- **背景**：对照 `2026-11-27-近期缺陷修复代码复核.md` 逐项核实后，在遵守「不重复造轮子 + `../portal-project` 只读」边界的前提下完成第二轮补修。
+- **完成项**：
+  1. `0d5bb8f` **新闻图片公开判定与可撤回短缓存（`S09`）**：`modules/news/service.py` 抽共用条件 `_public_article_clauses` 对齐正文 4 条件（`published` + 非空且已到 `published_at` + 栏目可见），防止定时新闻/隐藏栏目图片提前泄露；`modules/news/router.py` 将公开素材缓存改用既有 `SHORT_CACHE`（`public, max-age=60` 配合 `ETag/304`），管理员预览维持 `private, no-store`。
+  2. `cd71831` **算力推理归属优先与 `admin_get` 401 防护（`S05` / `F05`）**：`aistation/service.py` 对带 `userId` 的推理服务严格以 `str(userId) == str(ai_uid)` 判定，禁止同名/同工号文本越过不匹配的 `userId`；非超管返回 `owner` 缺失或别名时兜底为 `emp`，兼容前端 `ComputePage.vue` 二次过滤。`newapi/service.py` 的 `admin_get` 对静态令牌或刷新后仍返回 `401` 统一转抛 `503`。
+  3. `191fc56` **ETL 四项加固（`S04`）**：`scripts/migrate_from_v1.py` 写库前拒绝缺少工号/本地账号/SSO 三项标识的老用户（防重跑自增复制）；全量核验多业务身份指向一致性与同类型既有身份冲突并中止；`audit_logs` 去重覆盖 `actor/object/result` 全维度防同请求同秒丢日志；正文素材重映射改用单遍 `re.sub` 正则 `_ASSET_LINK_RE` 消除 `/assets/1` 误伤 `/assets/10` 与链式二次替换。
+  4. `a4d5d8f` **个人任务归属、截断标记与目录上限**：`research/service.py` 与 `datahub/service.py` 的 `fetch_tasks` 在 `scope="platform"` 下优先使用源端归属而非超管 ID，并返回 `(records, truncated)` 经 `personal/service.py` 与 `personal/router.py` 透出 `truncated`；`data/catalog` 上限由 5 页扩至 20 页（2000 条）。`personal_overview_payload` 为遵守单 `AsyncSession` 并发安全维持顺序调用并同步更正文档描述。
+- **配置/迁移/接口变更**：同步更新 [03-接口契约与模块详细设计.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docs/03-接口契约与模块详细设计.md) 新闻缓存/公开条件、个人中心顺序聚合、`truncated` 与目录上限口径（无表结构与环境变量变更）。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **29 passed in 30.54s**（含定时/隐藏栏目图片、推理 `userId` 冲突与 `owner` 兜底、`admin_get` `503`、ETL 弱/冲突身份中止、同请求审计与正则重映射新增断言）；`../portal-project` 工作树干净未改动。
+- **遗留与下一步**：`S02` 仍待运维提供 AIStation 自签 CA 后配置 `AISTATION_CA_FILE`；`../portal-project` 前端表现与外置 OIDC 桥保持只读不动。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
