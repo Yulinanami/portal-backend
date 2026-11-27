@@ -52,6 +52,7 @@ async def personal_records(
             "summary": data["summary"],
             "state": data["state"],
             "scope": data["scope"],
+            "truncated": data["truncated"],
             "message": data["message"],
         }
     )

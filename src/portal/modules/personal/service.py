@@ -307,6 +307,7 @@ async def fetch_personal_records(
             "summary": {"records": 0, "results": 0},
             "state": "missing_employee_no",
             "scope": "self",
+            "truncated": False,
             "message": "当前账号未绑定院工号，无法读取本人范围的办理记录。",
         }
 
@@ -317,23 +318,25 @@ async def fetch_personal_records(
     )
     items: list[dict[str, Any]] = []
     errors: list[str] = []
+    truncated = False
     queried = 0
     for configured, fetcher in sources:
         if not configured:
             continue
         queried += 1
         try:
-            items.extend(
-                await fetcher(
-                    session=session,
-                    user=user,
-                    scope=resolved_scope,
-                    settings=settings,
-                    redis_helper=redis_helper,
-                    owner_person_id=owner,
-                    bypass_cache=bypass_cache,
-                )
+            batch_items, batch_truncated = await fetcher(
+                session=session,
+                user=user,
+                scope=resolved_scope,
+                settings=settings,
+                redis_helper=redis_helper,
+                owner_person_id=owner,
+                bypass_cache=bypass_cache,
             )
+            items.extend(batch_items)
+            if batch_truncated:
+                truncated = True
         except IntegrationUnavailableError as exc:
             errors.append(str(exc))
 
@@ -347,6 +350,7 @@ async def fetch_personal_records(
         },
         "state": state,
         "scope": "platform" if resolved_scope == "platform" else "self",
+        "truncated": truncated,
         "message": "；".join(errors),
     }
 
@@ -378,7 +382,7 @@ async def _personal_research_overview(
             "coverage": "当前账号未绑定院工号，无法读取本人范围的科研记录。",
         }
     try:
-        items = await research_tasks(
+        items, res_truncated = await research_tasks(
             session=session,
             user=actor,
             scope=effective_scope,
@@ -393,12 +397,14 @@ async def _personal_research_overview(
             "scope": res_scope,
             "records": [],
             "summary": {"records": 0},
+            "truncated": False,
             "coverage": f"科研助手暂未连通：{exc}",
         }
     return {
         "state": "ready" if items else "empty",
         "scope": res_scope,
         "records": items,
+        "truncated": res_truncated,
         "summary": {
             "records": len(items),
             "results": sum(1 for record in items if record["result"]),

@@ -245,6 +245,7 @@ async def fetch_catalog(
             settings=settings,
             redis_helper=redis_helper,
             bypass_cache=bypass_cache,
+            max_pages=20,
         )
     except IntegrationUnavailableError as exc:
         paged = slice_page([], page=page, page_size=page_size)
@@ -306,12 +307,12 @@ async def fetch_tasks(
     owner_person_id: str,
     bypass_cache: bool = False,
     max_pages: int = 3,
-) -> list[dict[str, Any]]:
-    """读取数据加工任务（按游标续页）并映射为门户个人记录结构；未配置令牌返回空列表。"""
+) -> tuple[list[dict[str, Any]], bool]:
+    """读取数据加工任务（按游标续页），返回 `(records, truncated)`；未配置令牌返回空列表。"""
     resolved_scope = resolve_integration_scope(user, scope)
     token = settings.datahub_token.strip()
     if not token:
-        return []
+        return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
     base = endpoints.get("data") or settings.effective_datahub_base
     scope_params = scope_query(
@@ -339,6 +340,11 @@ async def fetch_tasks(
             continue
         task_type = str(row.get("type") or "")
         completed = row.get("first_succeeded_at") or row.get("first_completed_at")
+        row_owner = (
+            str(row.get("user") or row.get("owner") or "")
+            if resolved_scope == "platform"
+            else owner_person_id
+        )
         records.append(
             {
                 "id": task_id,
@@ -349,7 +355,7 @@ async def fetch_tasks(
                 "updated": format_upstream_minute(row.get("updated_at") or completed),
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),
-                "owner": owner_person_id,
+                "owner": row_owner,
             }
         )
-    return records
+    return records, bool(res.get("truncated"))

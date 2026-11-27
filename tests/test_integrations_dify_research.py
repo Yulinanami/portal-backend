@@ -417,6 +417,8 @@ async def test_research_and_datahub_configured_integration_endpoints(
     assert sa_rec.status_code == 200
     assert sa_rec.json()["data"]["scope"] == "platform"
     assert sa_rec.json()["data"]["total"] == 2
+    assert sa_rec.json()["data"]["truncated"] is False
+    assert all(r["owner"] != str(sadmin.id) for r in sa_rec.json()["data"]["items"])
     sa_pers = await client.get("/api/v1/personal/overview?days=7&refresh=1", headers=sa_hdrs)
     assert sa_pers.status_code == 200
     assert sa_pers.json()["data"]["actual_scope"] == "platform"
