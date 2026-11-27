@@ -299,6 +299,22 @@
 - **配置/迁移/接口变更**：新增环境变量 `DOCS_ENABLED`（默认 `false`，`dev`/`test` 行为不变）。**`/docs`、`/redoc`、`/openapi.json` 无鉴权**，开启即暴露全部路由与 schema，生产需显式开启并自行评估暴露风险。
 - **验证结果**：`ruff` 通过；`mypy src` 通过（74 source files）；`pytest -q` 24 passed；重建后 `https://127.0.0.1:8806/docs`、`/redoc`、`/openapi.json`、`/healthz` 均 200；容器内构造两种配置核对路由表——`prod + false` 为 `[]`，`prod + true` 为四个文档路由，无需反复重建验证。
 
+### `2026-11-27` — Step 27：安全审计与代码质量评估缺陷集中整改
+- **背景**：对照 `2026-11-25` 前后端审计与 `2026-11-27` 评估报告逐项复核，按主人确认口径落地修复并全面复用现有框架/标准库：
+  - `S03 / F30` 非管理员禁传 `scope=platform` 返回 `403`，`super_admin` 缺省按 `platform` 查全站；
+  - `S12` Dify 工作区保持共享开放（不额外收紧）；
+  - `S09` 未发布/未绑定新闻图片仅管理员可预览，删除同时校验正文 Markdown 引用；
+  - `F15` AIStation 部门维度诚实降级返回 `missing_fields=["department_mapping"]`；
+  - 不引入 `F01` 最早期老表与 `F17` 历史模式，严格只读保留 `../portal-project`。
+- **完成项**：
+  1. `edf83af` **权限隔离与 401 防护**：`integrations/base.py` 新增 `resolve_integration_scope` 收敛科研/数据/个人办理记录的角色范围校验；`modules/personal/service.py` 接入 `research_tasks` 并为 `super_admin` 如实输出 `newapi.scope="platform"`；`integrations/newapi/service.py` 抽取 `_raise_mapped_personal_error`，使 `list_model_keys` 遇 `401` 降级、`export_model_logs_csv` 将 `401` 映射 `403`，彻底消除上游 `401` 透传登出风险。
+  2. `b94d311` **ETL 主键防撞与外键重映射**：`scripts/migrate_from_v1.py` 改由不可变业务身份（`employee_no`、本地 `auth_email`、`issuer+subject`、栏目/部门 `code`、`sha256`）匹配目标行，空闲主键才沿用源 `id` 否则自增分配，并全程通过 `user_id_map` 转换文章、概况、手册、收藏、通知与审计日志的外键。
+  3. `17112b8` **AIStation 与 Datahub 补全**：`aistation/client.py` 用 Python 3.11+ `datetime.fromisoformat()` 修复 `parse_sort_epoch` 对 UTC `'Z'` 的 8 小时偏差并暴露 `fetch_all_pages` 截断标记；`aistation/service.py` 移除推理服务可变显示名 `user.name` 匹配、`job_detail` 按 `(id, kind)` 精确筛选、驾驶舱与概览纳入手工单源失败与截断至 `missing`、`rankings?scope=department` 诚实降级；`datahub/service.py` 在未加本地过滤且分页截断时保留上游 `total`。
+  4. `8a45b97` **Dify 容错、新闻资产防护与构建卫生**：`dify/service.py` 透传 `conversations`/`workflow_runs` 子接口错误并使快照异常时 `model_ready=False`；`modules/news` 注入既有 `OptionalAuth` 限制未发布素材公开读取（管理员预览附 `private, no-store`），并用 `markdown-it-py` + `HTMLParser` + `urlsplit` 抽取正文资产引用拦截 `delete_asset`；`.dockerignore` 排除 `.portal-session*`。
+- **配置/迁移/接口变更**：同步更新 [02-数据库设计与迁移方案.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docs/02-数据库设计与迁移方案.md) ETL 规则表与 [03-接口契约与模块详细设计.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docs/03-接口契约与模块详细设计.md) 接口语义（未改表结构与环境变量）。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **28 passed in 30.66s**（含 `S03`/`S04`/`S05`/`S09`/`F05`/`F07`/`F08`/`F10`/`F11`/`F13`/`F15`/`F19`/`F29` 新增回归断言）；确认 `../portal-project` 工作树干净未改动。
+- **遗留与下一步**：`S02` 需运维提供 AIStation 自签证书 CA 后配置 `AISTATION_CA_FILE` 并恢复 `AISTATION_TLS_VERIFY=true`；原 `../portal-project` 前端表现与外置 OIDC 桥问题不在本后端修改范围内。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
