@@ -380,6 +380,15 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 39 passed（耗时 40.30s）；`docs/2026-11-29-手搓实现排查与替换计划.md` 与 `../portal-project` 保持未改动。
 - **遗留与下一步**：无。
 
+### `2026-11-29` — Step 35：复用已有密钥校验、摘要、日期与编码实现
+
+- **完成项**
+  1. `core/crypto.py` 的 `derive_fernet_key` 保留 44 字节门槛，由 `Fernet(raw)` 一次完成 Base64 解码与密钥长度校验，沿用原 SHA-256 派生分支。
+  2. `integrations/base.py` 的 `ScopedUpstreamCache.build_key` 改用现有 `sha256_hex`，沿用原查询串和摘要前 24 位构造缓存键。
+  3. `integrations/datahub/service.py` 的 `fetch_statistics` 优先取上游 `as_of`，缺失时用现有 `cst_today_str()` 取得东八区日期。
+  4. `auth/oidc.py` 的 `new_pkce` 直接用 `joserfc.util.urlsafe_b64encode` 生成无填充的 challenge 编码，移除仅供此处使用的 `b64url`。
+- **验证结果**：已按授权使用项目 uv 环境执行四项本地定向断言，全部通过，退出码为 0。Fernet 覆盖有效密钥、无效的 44 字节输入与普通口令；缓存键覆盖乱序参数与空格编码；Datahub 使用模拟上游，覆盖日期优先与东八区当日回退；PKCE challenge 与从 verifier 独立重算的无填充 Base64URL 结果一致。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

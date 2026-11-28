@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import ssl
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, time, timedelta
@@ -19,6 +18,7 @@ from redis.exceptions import RedisError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from portal.core.config import Settings, normalize_origin
+from portal.core.crypto import sha256_hex
 from portal.core.db import CST
 from portal.core.redis import RedisHelper
 
@@ -302,7 +302,7 @@ class ScopedUpstreamCache:
     ) -> str:
         query_norm = urlencode(sorted((str(k), str(v)) for k, v in (params or {}).items()))
         raw = f"{path}?{query_norm}"
-        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        digest = sha256_hex(raw)[:24]
         return f"portal:cache:{system}:{scope}:{digest}"
 
     async def _read_cache(self, key: str) -> Any | None:

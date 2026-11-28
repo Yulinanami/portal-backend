@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import secrets
 from typing import Any, cast
@@ -11,6 +10,7 @@ import httpx
 from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet, KeySetSerialization
+from joserfc.util import urlsafe_b64encode
 from redis.exceptions import RedisError
 
 from portal.core.config import Settings, normalize_origin
@@ -24,13 +24,9 @@ class OIDCError(RuntimeError):
     """OIDC 发现、换码或 ID Token 验签失败。"""
 
 
-def b64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
 def new_pkce() -> tuple[str, str]:
     verifier = secrets.token_urlsafe(64)
-    challenge = b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    challenge = urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii")
     return verifier, challenge
 
 

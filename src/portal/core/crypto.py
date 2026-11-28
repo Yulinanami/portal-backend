@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 from typing import Any
 
@@ -17,13 +16,12 @@ _PASSWORD_HASH = PasswordHash.recommended()
 def derive_fernet_key(secret: str) -> bytes:
     """支持直接传入 32 字节 URL-safe Base64 密钥或由任意强密钥通过 SHA256 派生。"""
     raw = secret.strip().encode("utf-8")
-    try:
-        decoded = base64.urlsafe_b64decode(raw)
-        if len(decoded) == 32 and len(raw) == 44:
+    if len(raw) == 44:
+        try:
             Fernet(raw)
             return raw
-    except (ValueError, binascii.Error):
-        pass
+        except ValueError:
+            pass
     digest = hashlib.sha256(raw).digest()
     return base64.urlsafe_b64encode(digest)
 

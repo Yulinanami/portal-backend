@@ -16,7 +16,6 @@ from portal.db.models import User
 from portal.integrations.base import (
     IntegrationUnavailableError,
     cst_date_window,
-    cst_now_iso,
     fetch_integration_json,
     fetch_integration_pages,
     format_upstream_minute,
@@ -193,7 +192,7 @@ async def fetch_statistics(
         if isinstance(row, dict)
     ]
 
-    as_of = upstream_day(meta.get("as_of")) or cst_now_iso()[:10]
+    as_of = upstream_day(meta.get("as_of")) or cst_today_str()
     missing_fields = ["activities_truncated"] if acts_res.get("truncated") else []
     return {
         "current": current,
