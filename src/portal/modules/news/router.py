@@ -157,7 +157,7 @@ async def create_category(
     saved = await save_category(
         db,
         actor=auth.user,
-        data=payload.model_dump(exclude_unset=True),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -176,7 +176,7 @@ async def update_category(
     saved = await save_category(
         db,
         actor=auth.user,
-        data=payload.model_dump(exclude_unset=True),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         category_id=category_id,
@@ -268,7 +268,7 @@ async def create_news(
     saved = await save_article(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -288,7 +288,7 @@ async def update_news(
     saved = await save_article(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         news_id=target,

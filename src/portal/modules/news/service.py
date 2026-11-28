@@ -20,9 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
 from portal.core.crypto import sha256_bytes_hex
-from portal.core.db import format_cst_date, utcnow_naive
+from portal.core.db import CST, format_cst_date, utcnow_naive
 from portal.core.security import assert_version
 from portal.db.models import NewsArticle, NewsAsset, NewsCategory, User
+from portal.modules.news.schemas import NewsArticleIn, NewsCategoryIn
 
 STATUS_DRAFT = "draft"
 STATUS_PUBLISHED = "published"
@@ -46,18 +47,7 @@ MIME_EXTENSIONS: dict[str, str] = {
     "image/gif": "gif",
 }
 MAX_IMAGE_BYTES = 1_572_864
-MAX_BODY_CHARS = 100_000
-MAX_TITLE = 120
-MAX_SUMMARY = 300
 SUMMARY_CHARS = 120
-CODE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
-TIME_FORMATS = (
-    "%Y-%m-%d %H:%M:%S",
-    "%Y-%m-%d %H:%M",
-    "%Y-%m-%dT%H:%M:%S",
-    "%Y-%m-%dT%H:%M",
-    "%Y-%m-%d",
-)
 MIN_PUBLISHED = datetime(2020, 1, 1)
 
 _MARKDOWN = MarkdownIt("commonmark").enable("table")
@@ -71,22 +61,16 @@ def parse_cst_time(value: Any) -> datetime | None:
     """将北京时间输入字符串转为 UTC 无时区 datetime。"""
     if value in (None, ""):
         return None
-    moment: datetime | None = None
     if isinstance(value, datetime):
         moment = value
     else:
-        text = str(value).strip()
-        for pattern in TIME_FORMATS:
-            try:
-                moment = datetime.strptime(text, pattern)
-                break
-            except ValueError:
-                continue
-    if moment is None:
-        raise HTTPException(400, "发布时间格式或范围不正确。")
-    if moment.tzinfo is not None:
-        return moment.astimezone(UTC).replace(tzinfo=None)
-    return moment - timedelta(hours=8)
+        try:
+            moment = datetime.fromisoformat(str(value).strip())
+        except ValueError as exc:
+            raise HTTPException(400, "发布时间格式或范围不正确。") from exc
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=CST)
+    return moment.astimezone(UTC).replace(tzinfo=None)
 
 
 def summary_for(markdown: Any) -> str:
@@ -380,8 +364,10 @@ async def list_admin_articles(
     if category:
         conds.append(NewsCategory.code == category)
     if q:
-        like = f"%{q}%"
-        conds.append(NewsArticle.title.ilike(like) | NewsArticle.summary.ilike(like))
+        conds.append(
+            NewsArticle.title.icontains(q, autoescape=True)
+            | NewsArticle.summary.icontains(q, autoescape=True)
+        )
 
     total = int(
         (
@@ -425,43 +411,21 @@ async def get_admin_article(session: AsyncSession, news_id: int) -> dict[str, An
     return _serialize_full(art, cat)
 
 
-def _clean_article_payload(data: dict[str, Any]) -> dict[str, Any]:
-    title = str(data.get("title") or "").strip()
-    if not (1 <= len(title) <= MAX_TITLE):
-        raise HTTPException(400, "请填写 1–120 字的标题。")
-
-    body_raw = data.get("body_markdown")
-    body = "" if body_raw is None else str(body_raw)
-    if not body.strip() or len(body) > MAX_BODY_CHARS:
-        raise HTTPException(400, "正文不能为空，且不超过 100000 字符。")
-
-    summary = str(data.get("summary") or "").strip()
-    if len(summary) > MAX_SUMMARY:
-        raise HTTPException(400, "摘要不能超过 300 字。")
-
-    status = str(data.get("status") or STATUS_DRAFT).strip()
-    if status not in STATUSES:
-        raise HTTPException(400, "状态不正确。")
-
-    # `pinned` 的字符串归一已由 NewsArticleIn 完成，这里只落库。
-    pinned = 1 if data.get("pinned") else 0
-
-    published_utc = parse_cst_time(data.get("published_at"))
+def _clean_article_payload(payload: NewsArticleIn) -> dict[str, Any]:
+    published_utc = parse_cst_time(payload.published_at)
     if published_utc is not None:
         if not (MIN_PUBLISHED <= published_utc <= beijing_now() + timedelta(days=3650)):
             raise HTTPException(400, "发布时间格式或范围不正确。")
 
-    cover_id = int(data["cover_asset_id"]) if data.get("cover_asset_id") else None
-
     return {
-        "title": title,
-        "body_markdown": body,
-        "summary": summary or summary_for(body),
-        "status": status,
-        "pinned": pinned,
+        "title": payload.title,
+        "body_markdown": payload.body_markdown,
+        "summary": payload.summary or summary_for(payload.body_markdown),
+        "status": payload.status,
+        "pinned": 1 if payload.pinned else 0,
         "published_at": published_utc,
-        "category_code": str(data.get("category_code") or "").strip(),
-        "cover_asset_id": cover_id,
+        "category_code": payload.category_code,
+        "cover_asset_id": payload.cover_asset_id or None,
     }
 
 
@@ -469,13 +433,13 @@ async def save_article(
     session: AsyncSession,
     *,
     actor: User,
-    data: dict[str, Any],
+    payload: NewsArticleIn,
     request_id: str,
     client_ip: str,
     news_id: int | None = None,
     expected_version: int | None = None,
 ) -> dict[str, Any]:
-    cleaned = _clean_article_payload(data)
+    cleaned = _clean_article_payload(payload)
     cat = await session.scalar(
         select(NewsCategory).where(NewsCategory.code == cleaned["category_code"])
     )
@@ -656,7 +620,7 @@ async def save_category(
     session: AsyncSession,
     *,
     actor: User,
-    data: dict[str, Any],
+    payload: NewsCategoryIn,
     request_id: str,
     client_ip: str,
     category_id: int | None = None,
@@ -673,29 +637,28 @@ async def save_category(
             raise HTTPException(404, "栏目不存在。")
         assert_version(current.row_version, expected_version)
 
-    code = str(data.get("code") or "").strip()
+    code = payload.code or ""
     if current is None:
-        if not CODE_PATTERN.match(code):
-            raise HTTPException(400, "栏目标识只能用小写字母、数字和连字符，2–24 位。")
+        if not code:
+            raise HTTPException(422, "栏目标识不能为空。")
     else:
         if code and code != current.code:
             raise HTTPException(400, "栏目标识不可修改。")
         code = current.code
 
-    name_raw = data.get("name", current.name if current else "")
-    name = str(name_raw or "").strip()
-    if not (1 <= len(name) <= 20):
-        raise HTTPException(400, "栏目名称需为 1–20 字。")
+    name = payload.name if payload.name is not None else (current.name if current else "")
+    if not name:
+        raise HTTPException(422, "栏目名称不能为空。")
 
-    if "sort_order" in data:
-        sort_order = int(data["sort_order"] or 0)
+    if "sort_order" in payload.model_fields_set and payload.sort_order is not None:
+        sort_order = payload.sort_order
+    elif "sort_order" in payload.model_fields_set:
+        sort_order = 0
     else:
         sort_order = current.sort_order if current else 0
-    if not (0 <= sort_order <= 999):
-        raise HTTPException(400, "排序需为 0–999。")
 
-    if "is_visible" in data:
-        is_visible = 1 if data["is_visible"] else 0
+    if "is_visible" in payload.model_fields_set:
+        is_visible = 1 if payload.is_visible else 0
     else:
         is_visible = current.is_visible if current else 1
 
