@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import quote
 
@@ -88,10 +89,13 @@ def _extract_session_cookie(resp: httpx.Response) -> str:
     if "session" in resp.cookies:
         return f"session={resp.cookies['session']}"
     for raw_hdr in resp.headers.get_list("set-cookie"):
-        for seg in raw_hdr.split(";"):
-            part = seg.strip()
-            if part.startswith("session="):
-                return part
+        parsed = SimpleCookie()
+        try:
+            parsed.load(raw_hdr)
+        except Exception:
+            continue
+        if "session" in parsed:
+            return f"session={parsed['session'].value}"
     return ""
 
 

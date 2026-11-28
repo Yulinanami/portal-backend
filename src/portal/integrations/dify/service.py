@@ -174,8 +174,8 @@ class DifyConsoleSessionClient:
         employee: str = "",
         service: bool = False,
     ) -> dict[str, Any]:
-        query = "?service=1" if service else f"?employee_no={quote(employee, safe='')}"
-        url = endpoint.strip().rstrip("/") + query
+        params = {"service": "1"} if service else {"employee_no": employee}
+        url = str(httpx.URL(endpoint.strip().rstrip("/")).copy_merge_params(params))
         try:
             resp = await async_http_request(
                 method="GET",
@@ -241,12 +241,9 @@ class DifyConsoleSessionClient:
             raise HTTPException(502, f"Dify {label}接口返回 HTTP {ticket_resp.status_code}。")
         body = _json_or_502(ticket_resp, f"Dify {label}接口")
         launch_url = str((body.get("data") or {}).get("url") or "").strip()
-        target = urlsplit(launch_url)
-        base_parts = urlsplit(self.base)
-        if not launch_url or (target.scheme, target.netloc.lower()) != (
-            base_parts.scheme,
-            base_parts.netloc.lower(),
-        ):
+        target_origin = normalize_origin(launch_url)
+        base_origin = normalize_origin(self.base)
+        if not launch_url or not target_origin or target_origin != base_origin:
             raise HTTPException(502, f"Dify：{label}地址与平台不一致。")
         try:
             consume_resp = await async_http_request(
@@ -494,14 +491,16 @@ async def _paginate_console_rows(
     personal_user: User | None = None,
     label: str = "Dify 列表",
 ) -> list[dict[str, Any]]:
-    sep = "&" if "?" in base_path else "?"
     items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     page = 1
     while True:
+        page_path = str(
+            httpx.URL(base_path).copy_merge_params({"page": str(page), "limit": "100"})
+        )
         val = await client.console_request(
             method="GET",
-            path=f"{base_path}{sep}page={page}&limit=100",
+            path=page_path,
             db=db,
             personal_user=personal_user,
         )
@@ -851,10 +850,11 @@ def _slice_agents_list(
         not app.get("publication_known" if section == "published" else "creator_known")
         for app in visible
     )
-    from portal.core.pagination import parse_page_args
-
-    page, size = parse_page_args(params.get("page", 1), params.get("page_size", 20))
-    paged = slice_page(filtered, page=page, page_size=size)
+    paged = slice_page(
+        filtered,
+        page=params.get("page", 1),
+        page_size=params.get("page_size", 20),
+    )
     if unknown:
         paged["total"] = None
         paged["coverage"] = "源未提供完整创建者/发布字段，只返回明确可判定的记录。"
