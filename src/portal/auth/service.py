@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from portal.core.config import Settings
 from portal.core.constants import ROLES
@@ -175,29 +176,23 @@ async def load_user_bundle(
     expected_issuer: str,
 ) -> tuple[User, dict[str, Any]] | None:
     """加载用户、部门、课题组与认证方式并组装 person 视图。"""
-    user = await session.get(User, user_id)
-    if user is None:
+    row = (
+        await session.execute(
+            select(User, Department.name, ResearchGroup.name)
+            .outerjoin(Department, Department.id == User.department_id)
+            .outerjoin(ResearchGroup, ResearchGroup.id == User.primary_group_id)
+            .options(selectinload(User.identities))
+            .where(User.id == user_id)
+        )
+    ).first()
+    if row is None:
         return None
-    dept_name = ""
-    if user.department_id is not None:
-        dept = await session.get(Department, user.department_id)
-        dept_name = dept.name if dept is not None else ""
-    group_name = ""
-    if user.primary_group_id is not None:
-        grp = await session.get(ResearchGroup, user.primary_group_id)
-        group_name = grp.name if grp is not None else ""
-    identities = list(
-        (
-            await session.scalars(
-                select(UserAuthIdentity).where(UserAuthIdentity.user_id == user.id)
-            )
-        ).all()
-    )
+    user, dept_name, group_name = row
     person = serialize_person(
         user,
-        department_name=dept_name,
-        group_name=group_name,
-        identities=identities,
+        department_name=dept_name or "",
+        group_name=group_name or "",
+        identities=user.identities,
         expected_issuer=expected_issuer,
     )
     return user, person

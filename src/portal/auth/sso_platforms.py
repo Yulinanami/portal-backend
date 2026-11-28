@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from portal.core.config import Settings
+from portal.core.config import Settings, normalize_origin
 from portal.db.models import Platform
 
 
@@ -98,13 +98,13 @@ def _validate_start_entry(
     name: str,
     blocked_paths: tuple[str, ...] = (),
 ) -> str:
-    _, origin = validate_entry_url(base, name)
+    cleaned_base, origin = validate_entry_url(base, name)
     if origin.query or origin.fragment:
         raise PlatformSSOError(f"{name}基础地址不能包含查询参数或页面路由。")
     if not entry or not entry.strip():
         raise PlatformSSOError(f"{name}的 OIDC 授权入口尚未配置，请联系管理员配置后重试。")
     cleaned_entry, target = validate_entry_url(entry, name)
-    if (origin.scheme, origin.netloc.lower()) != (target.scheme, target.netloc.lower()):
+    if normalize_origin(cleaned_base) != normalize_origin(cleaned_entry):
         raise PlatformSSOError(f"{name} OIDC 入口应由平台自身发起，请核对平台地址和入口配置。")
     blocked = {"/login", "/sign-in", "/signin", "/login.html", ""} | set(blocked_paths)
     if target.path.rstrip("/") in blocked:
@@ -242,7 +242,7 @@ async def _dify_start_url(
         secret = settings.dify_sso_secret.strip()
         if not secret:
             raise PlatformSSOError("智能体平台单点桥未配置密钥，请联系管理员。")
-        cleaned_bridge, parsed_bridge = validate_entry_url(bridge, "智能体平台")
+        cleaned_bridge, _ = validate_entry_url(bridge, "智能体平台")
         url = f"{cleaned_bridge.rstrip('/')}/ticket"
         body = {"employee_no": str(user.get("code") or ""), "name": str(user.get("name") or "")}
         try:
@@ -271,13 +271,10 @@ async def _dify_start_url(
         ticket_url = str(
             (data_block or {}).get("url") if isinstance(data_block, dict) else ""
         ).strip()
-        _, parsed_target = validate_entry_url(ticket_url, "智能体平台")
-        if (parsed_target.scheme, parsed_target.netloc.lower()) != (
-            parsed_bridge.scheme,
-            parsed_bridge.netloc.lower(),
-        ):
+        cleaned_ticket, _ = validate_entry_url(ticket_url, "智能体平台")
+        if normalize_origin(cleaned_ticket) != normalize_origin(cleaned_bridge):
             raise PlatformSSOError("智能体平台登录地址与单点桥不一致，请检查配置。")
-        return ticket_url
+        return cleaned_ticket
 
     if settings.dify_sso_entry.strip():
         return _validate_start_entry(dify_base, settings.dify_sso_entry, "智能体平台")

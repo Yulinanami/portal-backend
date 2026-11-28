@@ -19,15 +19,6 @@ from portal.core.crypto import sha256_hex
 from portal.core.redis import RedisHelper
 
 _METADATA_TTL = 3600
-_CLAIMS_REGISTRY = jwt.JWTClaimsRegistry(
-    leeway=60,
-    iss={"essential": True},
-    sub={"essential": True},
-    aud={"essential": True},
-    exp={"essential": True},
-    iat={"essential": True},
-    nonce={"essential": True},
-)
 
 
 class OIDCError(RuntimeError):
@@ -219,29 +210,32 @@ class AsyncOIDCClient:
         issuer_override: str | None = None,
     ) -> dict[str, Any]:
         issuer = self._issuer(issuer_override)
+        client_id = self._settings.oidc_client_id
         jwks_set = await self.get_jwks(issuer_override=issuer)
+        claims_registry = jwt.JWTClaimsRegistry(
+            leeway=60,
+            iss={"essential": True, "values": [issuer, f"{issuer}/"]},
+            aud={"essential": True, "value": client_id},
+            nonce={"essential": True, "value": nonce},
+            sub={"essential": True},
+            exp={"essential": True},
+            iat={"essential": True},
+        )
         try:
             token = jwt.decode(id_token, jwks_set, algorithms=["RS256"])
-            _CLAIMS_REGISTRY.validate(token.claims)
+            claims_registry.validate(token.claims)
             claims = token.claims
         except (JoseError, ValueError, TypeError) as exc:
             raise OIDCError(f"id_token 校验失败：{exc}") from exc
 
-        iss = str(claims.get("iss", "")).rstrip("/")
-        if iss != issuer:
-            raise OIDCError("id_token issuer 不匹配")
-
         aud = claims.get("aud")
         audiences = aud if isinstance(aud, list) else [aud]
-        client_id = self._settings.oidc_client_id
-        if client_id not in audiences:
-            raise OIDCError("id_token aud 不匹配")
         if (len(audiences) > 1 or claims.get("azp")) and claims.get("azp") != client_id:
             raise OIDCError("id_token azp 不匹配")
-        if claims.get("nonce") != nonce:
-            raise OIDCError("id_token nonce 不匹配")
-        if not claims.get("sub"):
+        if not str(claims.get("sub") or "").strip():
             raise OIDCError("id_token 缺少 sub")
+
+        iss = str(claims["iss"]).rstrip("/")
 
         employee = str(
             claims.get("person_code")

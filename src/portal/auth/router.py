@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import secrets
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 
@@ -133,12 +133,12 @@ async def admin_login_post(
     db: DBSession,
     redis_helper: CacheRedis,
     settings: AppSettings,
+    username: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    csrf: Annotated[str, Form(alias="_csrf")] = "",
+    cookie_csrf: Annotated[str, Cookie(alias=ADMIN_CSRF_COOKIE)] = "",
 ) -> Response:
-    form = await request.form()
-    username = str(form.get("username") or "").strip()
-    password = str(form.get("password") or "")
-    csrf = str(form.get("_csrf") or "")
-    cookie_csrf = request.cookies.get(ADMIN_CSRF_COOKIE, "")
+    username = username.strip()
     if not csrf or not cookie_csrf or not secrets.compare_digest(csrf, cookie_csrf):
         return _admin_login_response(
             settings,
@@ -160,9 +160,8 @@ async def admin_login_post(
 
     user = await authenticate_local_admin(db, username, password)
     if user is None:
-        new_count = int(await redis_helper.client.incr(fail_key))
-        if new_count == 1:
-            await redis_helper.client.expire(fail_key, _ADMIN_FAIL_WINDOW)
+        await redis_helper.client.incr(fail_key)
+        await redis_helper.client.expire(fail_key, _ADMIN_FAIL_WINDOW, nx=True)
         await write_audit_log(
             db,
             actor_user_id=None,
