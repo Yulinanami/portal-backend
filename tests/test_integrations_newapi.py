@@ -359,3 +359,86 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
     admin_log_401 = True
     admin_logs_err = await client.get("/api/v1/model/logs", headers=sa_hdrs)
     assert admin_logs_err.status_code == 503
+
+
+async def test_shared_http_client_does_not_persist_or_leak_cookies() -> None:
+    """启用共享客户端时，上游 Set-Cookie 绝不写入共享 CookieJar 或串入后续请求。"""
+    from portal.integrations import base as http_base
+
+    seen_cookie_headers: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_cookie_headers.append((request.url.path, request.headers.get("cookie")))
+        if request.url.path == "/api/user/login":
+            return httpx.Response(
+                200,
+                json={"success": True, "data": {"id": 1, "role": 100}},
+                headers={"Set-Cookie": "session=admin-secret-cookie; Path=/; HttpOnly"},
+            )
+        if request.url.path == "/console/api/login":
+            return httpx.Response(
+                200,
+                json={"result": "success"},
+                headers=[
+                    ("Set-Cookie", "__Host-access_token=svc-tok; Path=/; Secure"),
+                    ("Set-Cookie", "refresh_token=svc-refresh; Path=/; HttpOnly"),
+                ],
+            )
+        return httpx.Response(200, json={"success": True, "data": {}})
+
+    await http_base.close_http_client()
+    http_base.init_http_client()
+    try:
+        shared = http_base._shared_client(True)
+        shared._transport = httpx.MockTransport(handler)
+
+        # 1. NewAPI 管理员登录返回 Set-Cookie，后续个人请求与公开请求均不得携带管理员 Cookie
+        login_resp = await http_base.async_http_request(
+            method="POST",
+            url="https://llm.ai.izaas.cn/api/user/login",
+            json_body={"username": "root", "password": "pw"},
+        )
+        assert login_resp.cookies.get("session") == "admin-secret-cookie"
+        assert len(shared.cookies) == 0
+
+        await http_base.async_http_request(
+            method="GET",
+            url="https://llm.ai.izaas.cn/api/user/self",
+            headers={"Authorization": "Bearer user-tok", "New-Api-User": "88"},
+        )
+        await http_base.async_http_request(
+            method="GET",
+            url="https://llm.ai.izaas.cn/api/status",
+        )
+
+        # 2. Dify 服务登录返回多种 Set-Cookie，后续个人请求仅携带显式 Cookie，无 Cookie 请求为空
+        await http_base.async_http_request(
+            method="POST",
+            url="https://dify.ai.izaas.cn/console/api/login",
+            json_body={"email": "svc@test", "password": "pw"},
+        )
+        assert len(shared.cookies) == 0
+
+        await http_base.async_http_request(
+            method="GET",
+            url="https://dify.ai.izaas.cn/console/api/apps/starred",
+            cookies={"__Host-access_token": "user-tok", "__Host-csrf_token": "user-csrf"},
+        )
+        await http_base.async_http_request(
+            method="GET",
+            url="https://dify.ai.izaas.cn/console/api/bridge-consume",
+        )
+
+        assert seen_cookie_headers == [
+            ("/api/user/login", None),
+            ("/api/user/self", None),
+            ("/api/status", None),
+            ("/console/api/login", None),
+            (
+                "/console/api/apps/starred",
+                "__Host-access_token=user-tok; __Host-csrf_token=user-csrf",
+            ),
+            ("/console/api/bridge-consume", None),
+        ]
+    finally:
+        await http_base.close_http_client()

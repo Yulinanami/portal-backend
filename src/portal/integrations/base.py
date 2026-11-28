@@ -7,6 +7,7 @@ import hashlib
 import ssl
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, time, timedelta
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -200,6 +201,13 @@ async def close_http_client() -> None:
     _shared_enabled = False
 
 
+class _RejectAllCookiesPolicy(DefaultCookiePolicy):
+    """禁止共享 httpx.AsyncClient 持久化任何上游 Set-Cookie，避免跨请求身份串用。"""
+
+    def set_ok(self, cookie: Any, request: Any) -> bool:
+        return False
+
+
 def _shared_client(verify: bool | ssl.SSLContext) -> httpx.AsyncClient:
     key: bool | int = verify if isinstance(verify, bool) else id(verify)
     client = _shared_clients.get(key)
@@ -207,10 +215,27 @@ def _shared_client(verify: bool | ssl.SSLContext) -> httpx.AsyncClient:
         client = httpx.AsyncClient(
             verify=verify,
             follow_redirects=False,
+            cookies=CookieJar(policy=_RejectAllCookiesPolicy()),
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
         )
         _shared_clients[key] = client
     return client
+
+
+def _merge_cookie_header(
+    headers: dict[str, str] | None,
+    cookies: dict[str, str] | None,
+) -> dict[str, str] | None:
+    if not cookies:
+        return headers
+    merged = dict(headers or {})
+    cookie_parts = [f"{k}={v}" for k, v in cookies.items()]
+    existing_key = next((k for k in merged if k.lower() == "cookie"), None)
+    if existing_key is not None and merged[existing_key].strip():
+        merged[existing_key] = f"{merged[existing_key].rstrip('; ')}; {'; '.join(cookie_parts)}"
+    else:
+        merged[existing_key or "Cookie"] = "; ".join(cookie_parts)
+    return merged
 
 
 async def async_http_request(
@@ -224,14 +249,13 @@ async def async_http_request(
     timeout_seconds: float = DEFAULT_READ_TIMEOUT,
     cookies: dict[str, str] | None = None,
 ) -> httpx.Response:
-    """发起上游请求（禁止重定向，避免 Authorization 外泄）；生产环境复用共享连接池。"""
+    """发起上游请求（禁止重定向，避免 Authorization 外泄）；复用连接池但不持久化 Cookie。"""
     request_kwargs: dict[str, Any] = {
         "method": method,
         "url": url,
-        "headers": headers,
+        "headers": _merge_cookie_header(headers, cookies),
         "params": params,
         "json": json_body,
-        "cookies": cookies,
         "timeout": httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
     }
 
@@ -241,6 +265,7 @@ async def async_http_request(
         async with httpx.AsyncClient(
             verify=verify,
             follow_redirects=False,
+            cookies=CookieJar(policy=_RejectAllCookiesPolicy()),
             timeout=httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
         ) as client:
             return await client.request(**request_kwargs)

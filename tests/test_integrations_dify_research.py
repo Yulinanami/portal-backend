@@ -45,7 +45,14 @@ async def test_dify_favorites_isolation_retry_and_partial_snapshot(
         qs = parse_qs(parsed.query)
         for k, v in (kwargs.get("params") or {}).items():
             qs[str(k)] = [str(v)]
-        cookies = kwargs.get("cookies") or {}
+        cookies = dict(kwargs.get("cookies") or {})
+        raw_hdrs = kwargs.get("headers") or {}
+        for hk, hv in raw_hdrs.items():
+            if str(hk).lower() == "cookie":
+                for part in str(hv).split(";"):
+                    if "=" in part:
+                        ck, cv = part.strip().split("=", 1)
+                        cookies[ck.strip()] = cv.strip()
         req = httpx.Request(method, str(url))
 
         if parsed.path == "/dify/session":
