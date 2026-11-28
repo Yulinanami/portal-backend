@@ -172,3 +172,7 @@ async def test_personal_read_all_validation_and_logs_icontains(
     assert hit.status_code == 200
     assert hit.json()["data"]["total"] == 1
 
+    bad_days = await client.get("/api/v1/personal/overview", params={"days": 15}, headers=headers)
+    assert bad_days.status_code == 400
+    assert "7 天或 30 天" in bad_days.json()["message"]
+

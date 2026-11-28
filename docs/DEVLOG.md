@@ -369,6 +369,17 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 38 passed（耗时 40.35s）；确认 `web` / `cli.py` / `main.py` / `alembic` 与 `../portal-project` 未改动。
 - **遗留与下一步**：全仓源码与迁移脚本已逐文件排查完毕。
 
+### `2026-11-29` — Step 34：补充 6 处手搓细节清理与边界对齐
+- **完成项**：
+  1. [auth/oidc.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/oidc.py) 的 `authorize_url` 改用 `httpx.URL.copy_merge_params` 合并授权参数并删除未使用的 `urlencode`；[auth/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/service.py) 与 [modules](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules)（`about`、`config`、`documents`、`news`、`users`）共 12 处移除手写 `use_for_update` 方言判断，直接调用 `.with_for_update()`（SQLite 方言下本为空操作）。
+  2. [integrations/base.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/base.py) 的 `format_upstream_minute` 移除多余的 `replace("Z", "+00:00")`，直接交由 Python 3.11+ `datetime.fromisoformat` 解析；`async_http_request` 移除多余包装类 `_TransientUpstreamError`，由 tenacity `retry_if_exception_type` 原生按元组重试并在耗尽后保留原始异常类型。
+  3. [integrations/newapi/schemas.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/newapi/schemas.py) 为 `CredentialIn`、`ModelKeyIn` 增加 `str_strip_whitespace=True` 与 `Field(min_length=1)`，并在 [newapi/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/newapi/service.py) 去掉对应手写空值与类型判断。
+  4. [modules/personal/router.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/personal/router.py) 的 `personal_overview` 改用 `integrations/base.py` 已有的 `requested_days` 校验 `days`。
+  5. [test_auth.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_auth.py)、[test_integrations_newapi.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_integrations_newapi.py) 与 [test_personal_web.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_personal_web.py) 补充对应回归用例。
+- **配置/迁移/接口变更**：无表结构、环境变量、Redis 键空间变化；GET 超时在 `aistation`/`dify` 下由 502 变为与 POST 一致的 504，`personal_overview` 非法 `days` 文案统一为 `requested_days` 文案，`newapi` 空白令牌/密钥名由 Pydantic 返回 422。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 39 passed（耗时 40.30s）；`docs/2026-11-29-手搓实现排查与替换计划.md` 与 `../portal-project` 保持未改动。
+- **遗留与下一步**：无。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

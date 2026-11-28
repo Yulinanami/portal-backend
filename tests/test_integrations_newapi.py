@@ -535,3 +535,44 @@ def test_newapi_simplecookie_session_extraction() -> None:
         request=httpx.Request("POST", "https://llm.ai.izaas.cn/api/user/login"),
     )
     assert _extract_session_cookie(resp) == "session=abc-123"
+
+
+async def test_newapi_pydantic_blank_rejection_and_base_helpers(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 NewAPI 空白入参 422、时间格式 Z 后缀与 GET 超时保留原始异常。"""
+    from portal.integrations import base as integ_base
+
+    assert integ_base.format_upstream_minute("2026-05-01T00:30:00Z") == "2026-05-01 08:30"
+
+    client, factory, cfg, redis_helper = portal_client
+    async with factory() as s:
+        u = User(employee_no="N99", name="模型校验员", role_code="researcher", status="active")
+        s.add(u)
+        await s.commit()
+    hdrs = await login_as(client, redis_helper, cfg, u)
+
+    bad_cred = await client.post(
+        "/api/v1/model/credential", headers=hdrs, json={"token": "   "}
+    )
+    assert bad_cred.status_code == 422
+
+    bad_key = await client.post("/api/v1/model/keys", headers=hdrs, json={"name": "   "})
+    assert bad_key.status_code == 422
+
+    calls = 0
+
+    async def _timeout_request(*args: Any, **kwargs: Any) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("read timeout")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(httpx.AsyncClient, "request", _timeout_request)
+        with pytest.raises(httpx.ReadTimeout):
+            await integ_base.async_http_request(
+                method="GET", url="https://llm.ai.izaas.cn/ping"
+            )
+    assert calls == 2
+

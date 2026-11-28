@@ -424,7 +424,7 @@ async def test_oidc_claims_registry_and_origin_normalization(
                 200,
                 json={
                     "issuer": "http://bridge.test:8801",
-                    "authorization_endpoint": "http://bridge.test:8801/authorize",
+                    "authorization_endpoint": "http://bridge.test:8801/authorize?tenant=ai4s",
                     "token_endpoint": "http://bridge.test:8801/token",
                     "jwks_uri": "http://bridge.test:8801/jwks",
                 },
@@ -435,6 +435,14 @@ async def test_oidc_claims_registry_and_origin_normalization(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as mock_http:
         oidc = AsyncOIDCClient(cfg, RedisHelper(get_redis()), http_client=mock_http)
+        auth_url = await oidc.authorize_url(
+            state="st-1",
+            nonce="nc-1",
+            challenge="ch-1",
+            redirect_uri="https://portal.test/sso/callback",
+        )
+        assert auth_url.count("?") == 1
+        assert "tenant=ai4s" in auth_url and "state=st-1" in auth_url
         now = int(time.time())
         key = RSAKey.import_key(priv_pem)
         ok_token = jwt.encode(
