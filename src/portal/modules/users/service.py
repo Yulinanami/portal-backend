@@ -5,13 +5,12 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
-from email_validator import EmailNotValidError, validate_email
 from fastapi import HTTPException
 from sqlalchemy import delete, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from portal.auth.service import (
-    clean_email,
     compute_identity_state,
     load_user_bundle,
     serialize_person,
@@ -30,6 +29,7 @@ from portal.db.models import (
     UserAuthIdentity,
     UserPlatformCredential,
 )
+from portal.modules.users.schemas import PersonIn
 
 LABEL_TO_ROLE = {label: code for code, label in ROLES.items()}
 
@@ -89,6 +89,7 @@ async def list_people(
             select(User, Department.name, ResearchGroup.name)
             .outerjoin(Department, Department.id == User.department_id)
             .outerjoin(ResearchGroup, ResearchGroup.id == User.primary_group_id)
+            .options(selectinload(User.identities))
             .where(*conds)
             .order_by(User.id.asc())
             .offset((p - 1) * s)
@@ -96,24 +97,13 @@ async def list_people(
         )
     ).all()
 
-    ids = [int(row[0].id) for row in rows]
-    ident_map: dict[int, list[UserAuthIdentity]] = {}
-    if ids:
-        identities = (
-            await session.scalars(
-                select(UserAuthIdentity).where(UserAuthIdentity.user_id.in_(ids))
-            )
-        ).all()
-        for ident in identities:
-            ident_map.setdefault(ident.user_id, []).append(ident)
-
     expected = await resolve_effective_issuer(session, settings)
     items = [
         serialize_person(
             user,
             department_name=dept_name or "",
             group_name=group_name or "",
-            identities=ident_map.get(user.id, ()),
+            identities=user.identities,
             expected_issuer=expected,
         )
         for user, dept_name, group_name in rows
@@ -192,39 +182,17 @@ async def save_person(
     session: AsyncSession,
     *,
     actor: User,
-    data: dict[str, Any],
+    payload: PersonIn,
     settings: Settings,
     request_id: str,
     client_ip: str,
     user_id: int | None = None,
     expected_version: int | None = None,
 ) -> dict[str, Any]:
-    fields: dict[str, str] = {}
-    for key in ("code", "name", "email", "department", "group"):
-        val = data.get(key)
-        limit = 64 if key == "code" else (254 if key == "email" else 120)
-        if not isinstance(val, str) or len(val.strip()) > limit:
-            raise HTTPException(422, "人员字段不完整或过长。")
-        fields[key] = val.strip()
-    fields["email"] = clean_email(fields["email"])
-
-    if not fields["code"] or not fields["name"]:
-        raise HTTPException(422, "工号和姓名不能为空。")
-    if not fields["department"] and fields["group"]:
-        raise HTTPException(422, "填写课题组时必须填写部门。")
-    if fields["email"]:
-        try:
-            validate_email(fields["email"], check_deliverability=False)
-        except EmailNotValidError as exc:
-            raise HTTPException(422, "邮箱格式不正确。") from exc
-
-    role_code = LABEL_TO_ROLE.get(str(data.get("role") or ""))
-    status_label = data.get("status")
-    if role_code is None or status_label not in ("启用", "停用"):
-        raise HTTPException(422, "角色或状态不正确。")
+    role_code = LABEL_TO_ROLE[payload.role]
     if role_code == "super_admin":
         raise HTTPException(403, "超级管理员不能通过人员管理分配。")
-    target_status = "active" if status_label == "启用" else "disabled"
+    target_status = "active" if payload.status == "启用" else "disabled"
 
     use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
     old: User | None = None
@@ -251,25 +219,25 @@ async def save_person(
             if remaining_admins < 1:
                 raise HTTPException(422, "必须保留至少一名可登录的管理员。")
 
-    dup = await session.scalar(select(User.id).where(User.employee_no == fields["code"]))
+    dup = await session.scalar(select(User.id).where(User.employee_no == payload.code))
     if dup is not None and (old is None or dup != old.id):
         raise HTTPException(409, "工号已存在。")
 
-    dept_id, grp_id = await _ensure_organization(session, fields["department"], fields["group"])
+    dept_id, grp_id = await _ensure_organization(session, payload.department, payload.group)
     now = utcnow_naive()
 
     if old is not None:
         old_emp = old.employee_no or ""
-        emp_changed = old_emp != fields["code"]
+        emp_changed = old_emp != payload.code
         authz_changed = (
             old.role_code != role_code
             or old.status != target_status
             or emp_changed
         )
         before_snap = {"role": old.role_code, "status": old.status}
-        old.employee_no = fields["code"]
-        old.name = fields["name"]
-        old.email = fields["email"] or None
+        old.employee_no = payload.code
+        old.name = payload.name
+        old.email = payload.email or None
         old.department_id = dept_id
         old.primary_group_id = grp_id
         old.role_code = role_code
@@ -285,15 +253,15 @@ async def save_person(
         saved_id = old.id
         action = "people.update"
         detail: dict[str, Any] = {
-            "code": fields["code"],
+            "code": payload.code,
             "before": before_snap,
             "after": {"role": role_code, "status": target_status},
         }
     else:
         created = User(
-            employee_no=fields["code"],
-            name=fields["name"],
-            email=fields["email"] or None,
+            employee_no=payload.code,
+            name=payload.name,
+            email=payload.email or None,
             department_id=dept_id,
             primary_group_id=grp_id,
             role_code=role_code,
@@ -307,7 +275,7 @@ async def save_person(
         await session.flush()
         saved_id = created.id
         action = "people.create"
-        detail = {"code": fields["code"], "after": {"role": role_code, "status": target_status}}
+        detail = {"code": payload.code, "after": {"role": role_code, "status": target_status}}
 
     await write_audit_log(
         session,

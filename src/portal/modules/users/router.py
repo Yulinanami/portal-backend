@@ -55,7 +55,7 @@ async def create_person(
     saved = await save_person(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         settings=settings,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
@@ -76,7 +76,7 @@ async def update_person(
     saved = await save_person(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         settings=settings,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
