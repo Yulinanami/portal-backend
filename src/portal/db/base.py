@@ -55,13 +55,6 @@ def bin_varchar(length: int) -> String:
     )
 
 
-def ci_varchar(length: int) -> String:
-    return String(length).with_variant(
-        mysql.VARCHAR(length, collation="utf8mb4_0900_ai_ci"),
-        "mysql",
-    )
-
-
 class Base(DeclarativeBase):
     """全局 ORM 基类。"""
 
