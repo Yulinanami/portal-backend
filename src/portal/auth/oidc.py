@@ -6,7 +6,6 @@ import base64
 import hashlib
 import secrets
 from typing import Any, cast
-from urllib.parse import urlencode
 
 import httpx
 from joserfc import jwt
@@ -154,7 +153,7 @@ class AsyncOIDCClient:
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        return f"{meta['authorization_endpoint']}?{urlencode(params)}"
+        return str(httpx.URL(str(meta["authorization_endpoint"])).copy_merge_params(params))
 
     async def exchange_code(
         self,

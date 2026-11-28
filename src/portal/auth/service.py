@@ -219,31 +219,27 @@ async def bind_sso_user(
     ):
         raise HTTPException(401, "身份源返回的人员标识无效。")
 
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-
     from portal.core.crypto import issuer_sha256_bytes
 
     ihash = issuer_sha256_bytes(issuer)
-    ext_stmt = select(UserAuthIdentity).where(
-        UserAuthIdentity.auth_type == auth_type,
-        UserAuthIdentity.issuer_hash == ihash,
-        UserAuthIdentity.subject == subject,
+    ext_stmt = (
+        select(UserAuthIdentity)
+        .where(
+            UserAuthIdentity.auth_type == auth_type,
+            UserAuthIdentity.issuer_hash == ihash,
+            UserAuthIdentity.subject == subject,
+        )
+        .with_for_update()
     )
-    if use_for_update:
-        ext_stmt = ext_stmt.with_for_update()
     identity = await session.scalar(ext_stmt)
 
     user: User | None = None
     employee_changed = False
     if identity is not None:
-        user_stmt = select(User).where(User.id == identity.user_id)
-        if use_for_update:
-            user_stmt = user_stmt.with_for_update()
+        user_stmt = select(User).where(User.id == identity.user_id).with_for_update()
         user = await session.scalar(user_stmt)
     else:
-        user_stmt = select(User).where(User.employee_no == employee)
-        if use_for_update:
-            user_stmt = user_stmt.with_for_update()
+        user_stmt = select(User).where(User.employee_no == employee).with_for_update()
         user = await session.scalar(user_stmt)
         if user is not None:
             existing_ids = list(
