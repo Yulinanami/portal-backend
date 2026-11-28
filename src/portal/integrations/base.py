@@ -183,10 +183,6 @@ def resolve_ssl_verify(
     return True
 
 
-class _TransientUpstreamError(Exception):
-    """可安全重试的瞬时连接/超时故障（仅用于幂等 GET）。"""
-
-
 def init_http_client() -> None:
     """启用进程级共享连接池（由应用 lifespan 调用；未启用时保持每次独立客户端）。"""
     global _shared_enabled
@@ -274,19 +270,15 @@ async def async_http_request(
         @retry(
             stop=stop_after_attempt(2),
             wait=wait_fixed(0.2),
-            retry=retry_if_exception_type(_TransientUpstreamError),
+            retry=retry_if_exception_type(
+                (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
+            ),
             reraise=True,
         )
         async def _get_with_retry() -> httpx.Response:
-            try:
-                return await _do_once()
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
-                raise _TransientUpstreamError(str(exc)) from exc
+            return await _do_once()
 
-        try:
-            return await _get_with_retry()
-        except _TransientUpstreamError as exc:
-            raise httpx.ConnectError(str(exc)) from exc
+        return await _get_with_retry()
 
     return await _do_once()
 
@@ -521,7 +513,7 @@ def format_upstream_minute(value: Any) -> str:
     if not text:
         return ""
     try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(text)
     except ValueError:
         return text[:16].replace("T", " ")
     if moment.tzinfo is not None:

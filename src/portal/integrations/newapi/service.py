@@ -432,7 +432,7 @@ async def save_personal_credential(
     client_ip: str,
 ) -> dict[str, Any]:
     cleaned = token.strip()
-    if not cleaned or len(cleaned) > 128:
+    if len(cleaned) > 128:
         raise HTTPException(400, "请输入有效的 NewAPI 系统访问令牌。")
     emp = (user.employee_no or "").strip()
     if not emp:
@@ -1347,10 +1347,7 @@ async def create_model_key(
     settings: Settings,
     redis_helper: RedisHelper,
 ) -> dict[str, Any]:
-    raw_name = data.get("name")
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raise HTTPException(400, "请输入密钥名称。")
-    name = raw_name.strip()
+    name = str(data.get("name") or "").strip()
     if len(name.encode("utf-8")) > 50:
         raise HTTPException(400, "密钥名称不能超过 50 字节。")
 
