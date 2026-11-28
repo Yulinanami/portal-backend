@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from redis.exceptions import RedisError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
-from portal.core.config import Settings
+from portal.core.config import Settings, normalize_origin
 from portal.core.db import CST
 from portal.core.redis import RedisHelper
 
@@ -402,6 +402,9 @@ async def fetch_integration_json(
     if not base_url.strip() or not cleaned_token:
         raise IntegrationUnavailableError("集成令牌未配置。")
     cleaned_base = validate_base_url(base_url, system=system)
+    origin = normalize_origin(cleaned_base)
+    if not origin or origin not in settings.allowed_origins_for(system):
+        raise IntegrationUnavailableError("集成目标地址不在部署允许的凭据接收范围内。")
     cache = ScopedUpstreamCache(redis_helper, settings)
     headers = {
         **(extra_headers or {}),

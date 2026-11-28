@@ -174,6 +174,7 @@ def upgrade() -> None:
         sa.Column("platform_code", sa.String(32), nullable=False),
         sa.Column("external_user_id", sa.String(128), nullable=True),
         sa.Column("bound_employee_no", sa.String(64), nullable=True),
+        sa.Column("bound_origin", sa.String(255), nullable=False),
         sa.Column("encrypted_secret", sa.Text(), nullable=False),
         sa.Column("created_at", UTCDateTime, nullable=False),
         sa.Column("updated_at", UTCDateTime, nullable=False),

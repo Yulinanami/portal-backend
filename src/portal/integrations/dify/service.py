@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
 from portal.auth.sso_platforms import resolve_runtime_endpoints
-from portal.core.config import Settings
+from portal.core.config import (
+    Settings,
+    assert_allowed_credential_origin,
+    normalize_origin,
+)
 from portal.core.crypto import TokenCipher, sha256_hex
 from portal.core.db import CST
 from portal.core.pagination import slice_page
@@ -101,6 +105,7 @@ async def _load_personal_console_cred(
     *,
     user_id: int,
     cipher: TokenCipher,
+    expected_origin: str,
 ) -> dict[str, str] | None:
     row = await session.scalar(
         select(UserPlatformCredential).where(
@@ -111,6 +116,9 @@ async def _load_personal_console_cred(
     if row is None:
         return None
     try:
+    bound = normalize_origin(row.bound_origin)
+    if not expected_origin or not bound or bound != expected_origin:
+        return None
         payload = cipher.decrypt_json(row.encrypted_secret)
     except ValueError:
         return None
@@ -197,6 +205,15 @@ class DifyConsoleSessionClient:
         return {"cookies": cookies, "csrf": data["csrf_token"]}
 
     async def _login_via_bridge(
+    def _assert_allowed_base(self) -> str:
+        return assert_allowed_credential_origin(
+            self.base,
+            platform_code="agent",
+            settings=self.settings,
+            label="智能体平台地址",
+            status_code=503,
+        )
+
         self,
         *,
         bridge: str,
@@ -205,6 +222,7 @@ class DifyConsoleSessionClient:
         label: str,
     ) -> dict[str, Any]:
         bridge_clean = bridge.strip().rstrip("/")
+        self._assert_allowed_base()
         try:
             ticket_resp = await async_http_request(
                 method="POST",
@@ -247,6 +265,7 @@ class DifyConsoleSessionClient:
 
     async def _login_via_password(self, email: str, password: str) -> dict[str, Any]:
         payload = {
+        self._assert_allowed_base()
             "email": email.strip(),
             "password": base64.b64encode(password.encode("utf-8")).decode("ascii"),
             "remember_me": True,
@@ -357,8 +376,12 @@ class DifyConsoleSessionClient:
         """解析当前门户用户的 Dify 个人会话（严禁回退工作区共享服务账号）。"""
         s = self.settings
         emp = (user.employee_no or "").strip()
+        target_origin = self._assert_allowed_base()
         personal_cred = await _load_personal_console_cred(
-            db, user_id=user.id, cipher=self.cipher
+            db,
+            user_id=user.id,
+            cipher=self.cipher,
+            expected_origin=target_origin,
         )
 
         if s.dify_session_endpoint.strip() and s.dify_session_secret.strip():
@@ -424,6 +447,7 @@ class DifyConsoleSessionClient:
     ) -> Any:
         """发起控制台 API 请求；遇到 401 最多重登并重试一次（修复 F18）。"""
         if personal_user is not None:
+        self._assert_allowed_base()
             assert db is not None
             sess = await self.personal_session(db=db, user=personal_user, refresh=not retry)
         else:

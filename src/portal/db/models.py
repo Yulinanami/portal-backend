@@ -166,6 +166,7 @@ class UserPlatformCredential(TimestampMixin, Base):
     platform_code: Mapped[str] = mapped_column(String(32), nullable=False)
     external_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     bound_employee_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bound_origin: Mapped[str] = mapped_column(String(255), nullable=False)
     encrypted_secret: Mapped[str] = mapped_column(Text, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="platform_credentials")

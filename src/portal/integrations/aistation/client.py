@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 
-from portal.core.config import Settings
+from portal.core.config import Settings, normalize_origin
 from portal.core.crypto import TokenCipher, sha256_hex
 from portal.core.db import CST
 from portal.core.redis import RedisHelper
@@ -124,6 +124,12 @@ class AsyncAIStationClient:
         if not self.account or not self.password:
             raise AIStationError(
                 "未配置 AISTATION_SVC_USER / AISTATION_SVC_PASSWORD。", status_code=503
+            )
+        origin = normalize_origin(self.portal_base)
+        if not origin or origin not in self.settings.allowed_origins_for("compute"):
+            raise AIStationError(
+                "算力平台登录地址不在部署允许的凭据接收范围内，已拒绝发送服务账号凭据。",
+                status_code=503,
             )
 
         tok_key = self._token_cache_key()

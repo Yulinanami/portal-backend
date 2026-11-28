@@ -282,6 +282,7 @@ async def test_newapi_credential_f02_cache_f04_f05_keys_csv_and_dashboard(
             select(UserPlatformCredential).where(UserPlatformCredential.user_id == member.id)
         )
         assert cred_row is not None
+        assert cred_row.bound_origin == "https://llm.ai.izaas.cn"
         assert b"u-tok-1" not in cred_row.encrypted_secret.encode("utf-8")
         decrypted = TokenCipher(cfg.portal_secret_key).decrypt_text(cred_row.encrypted_secret)
         assert decrypted == "u-tok-1"
@@ -442,3 +443,80 @@ async def test_shared_http_client_does_not_persist_or_leak_cookies() -> None:
         ]
     finally:
         await http_base.close_http_client()
+
+
+async def test_credential_origin_binding_blocks_old_token_and_disallowed_targets(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """切换平台地址后，未经放行的地址不可接收凭据，已放行的新地址不可沿用旧个人令牌。"""
+    from portal.db.models import Platform
+
+    client, factory, cfg, redis_helper = portal_client
+    cfg.newapi_admin_token = "adm-tok"
+    cfg.newapi_admin_user_id = "1"
+
+    async with factory() as s:
+        member = User(employee_no="E200", name="切源用户", role_code="member", status="active")
+        s.add(member)
+        await s.flush()
+        cipher = TokenCipher(cfg.portal_secret_key)
+        s.add(
+            UserPlatformCredential(
+                user_id=member.id,
+                platform_code="newapi",
+                external_user_id="88",
+                bound_employee_no="E200",
+                bound_origin="https://llm.ai.izaas.cn",
+                encrypted_secret=cipher.encrypt_text("secret-prod-token"),
+            )
+        )
+        await s.commit()
+
+    sent_hosts: list[str] = []
+    orig_request = httpx.AsyncClient.request
+
+    async def spy_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        sent_hosts.append(parsed.netloc)
+        return httpx.Response(500, json={"success": False}, request=httpx.Request(method, str(url)))
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", spy_request)
+    hdrs = await login_as(client, redis_helper, cfg, member)
+
+    # 1. 若数据库被改为未放行的测试地址，发时兜底拦截管理员与个人凭据，绝不发出 HTTP 请求
+    async with factory() as s:
+        plat = await s.scalar(select(Platform).where(Platform.code == "model"))
+        assert plat is not None
+        plat.base_url = "https://untrusted-test.local"
+        await s.commit()
+
+    blocked_export = await client.get("/api/v1/model/logs/export", headers=hdrs)
+    assert blocked_export.status_code == 503
+    blocked_ov = await client.get("/api/v1/model/overview?days=7", headers=hdrs)
+    assert blocked_ov.status_code == 200
+    assert blocked_ov.json()["data"]["account_state"] == "failed"
+    assert sent_hosts == []
+
+    # 2. 即使运维放行了新地址，旧 Origin 绑定的个人令牌也不会被发送到新地址
+    cfg.allowed_credential_origins = "model=https://llm-v2.izaas.cn"
+    async with factory() as s:
+        plat = await s.scalar(select(Platform).where(Platform.code == "model"))
+        assert plat is not None
+        plat.base_url = "https://llm-v2.izaas.cn"
+        await s.commit()
+
+    cred_status = await client.get("/api/v1/model/credential", headers=hdrs)
+    assert cred_status.status_code == 200
+    assert cred_status.json()["data"]["configured"] is False
+
+    rebind_needed = await client.get("/api/v1/model/logs/export", headers=hdrs)
+    assert rebind_needed.status_code == 403
+    assert sent_hosts == []

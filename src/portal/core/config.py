@@ -7,12 +7,49 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
+from fastapi import HTTPException
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_INSECURE_SECRET = "replace-with-strong-random-secret-key-at-least-32-chars"
+
+_PLATFORM_ORIGIN_ALIASES: dict[str, str] = {
+    "model": "model",
+    "newapi": "model",
+    "agent": "agent",
+    "dify": "agent",
+    "compute": "compute",
+    "aistation": "compute",
+    "bridge": "bridge",
+    "oidc": "bridge",
+    "assistant": "research",
+    "research": "research",
+    "data": "data",
+    "datahub": "data",
+}
+
+
+def normalize_origin(value: str | None) -> str:
+    """将 HTTP/HTTPS 地址规范化为 `scheme://host[:port]`（省略默认端口）。"""
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return ""
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host or parsed.username or parsed.password:
+        return ""
+    host_fmt = f"[{host}]" if ":" in host else host
+    default_port = 80 if scheme == "http" else 443
+    if port is None or port == default_port:
+        return f"{scheme}://{host_fmt}"
+    return f"{scheme}://{host_fmt}:{port}"
 
 
 class Settings(BaseSettings):
@@ -39,6 +76,7 @@ class Settings(BaseSettings):
     portal_secret_key: str = Field(default=DEFAULT_INSECURE_SECRET)
     cookie_secure: bool = True
     allowed_origins: str = ""
+    allowed_credential_origins: str = ""
     session_idle_seconds: int = Field(default=7200, ge=60, le=86400)
     session_max_age_seconds: int = Field(default=28800, ge=300, le=604800)
     log_level: str = "INFO"
@@ -189,6 +227,64 @@ class Settings(BaseSettings):
     @property
     def effective_datahub_base(self) -> str:
         return (self.datahub_base or self.data_base).strip().rstrip("/")
+
+    def allowed_origins_for(self, platform_code: str) -> set[str]:
+        """返回指定平台允许接收凭据的规范化 Origin 集合（默认锁定部署配置，支持运维显式扩展）。"""
+        key = platform_code.strip().lower()
+        canonical = _PLATFORM_ORIGIN_ALIASES.get(key, key)
+        base_map: dict[str, tuple[str, ...]] = {
+            "model": (self.newapi_base,),
+            "agent": (self.dify_base,),
+            "compute": (
+                self.effective_aistation_base,
+                self.aistation_base,
+                self.aistation_portal_base,
+            ),
+            "bridge": (self.oidc_issuer,),
+            "research": (self.research_base,),
+            "data": (self.effective_datahub_base, self.data_base, self.datahub_base),
+        }
+        allowed = {
+            origin
+            for raw in base_map.get(canonical, ())
+            if (origin := normalize_origin(raw))
+        }
+        for entry in self.allowed_credential_origins.split(","):
+            item = entry.strip()
+            if not item:
+                continue
+            if "=" in item and not item.lower().startswith(("http://", "https://")):
+                raw_scope, raw_url = item.split("=", 1)
+                scope_key = raw_scope.strip().lower()
+                scope = _PLATFORM_ORIGIN_ALIASES.get(scope_key, scope_key)
+                if scope != canonical:
+                    continue
+                target_url = raw_url.strip()
+            else:
+                target_url = item
+            origin = normalize_origin(target_url)
+            if origin:
+                allowed.add(origin)
+        return allowed
+
+
+def assert_allowed_credential_origin(
+    url: str,
+    *,
+    platform_code: str,
+    settings: Settings,
+    label: str = "目标地址",
+    status_code: int = 503,
+) -> str:
+    """校验凭据实际接收地址是否位于部署允许的 Origin 白名单内，返回规范化 Origin。"""
+    origin = normalize_origin(url)
+    allowed = settings.allowed_origins_for(platform_code)
+    if not origin or origin not in allowed:
+        raise HTTPException(
+            status_code,
+            f"{label}不在部署允许的凭据接收范围内，已拒绝保存或发送凭据。",
+        )
+    return origin
 
 
 @lru_cache

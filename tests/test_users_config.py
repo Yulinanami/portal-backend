@@ -85,6 +85,7 @@ async def test_people_crud_guards_and_session_revision(
                 user_id=u1_id,
                 platform_code="newapi",
                 bound_employee_no="U001",
+                bound_origin="https://llm.ai.izaas.cn",
                 encrypted_secret="cipher",
             )
         )
@@ -226,6 +227,31 @@ async def test_unbind_stale_identity_and_settings_cache_invalidation(
     )
     assert stale_put.status_code == 409
 
+    # 未加入部署允许白名单的新地址必须被拒绝
+    disallowed_put = await client.put(
+        "/api/v1/admin/settings",
+        headers={**headers, "If-Match": f'"{ver}"'},
+        json={
+            "endpoints": {
+                "model": "https://evil-llm.test",
+                "agent": "https://new-dify.test",
+                "compute": "https://new-aist.test",
+                "bridge": "https://new-bridge.test",
+            },
+            "urls": {"assistant": "https://new-res.test", "data": "https://new-data.test"},
+        },
+    )
+    assert disallowed_put.status_code == 422
+
+    # 运维在部署配置中显式放行目标 Origin 后才允许在线切换
+    cfg.allowed_credential_origins = (
+        "model=https://new-llm.test,"
+        "agent=https://new-dify.test,"
+        "compute=https://new-aist.test,"
+        "bridge=https://new-bridge.test,"
+        "research=https://new-res.test,"
+        "data=https://new-data.test"
+    )
     ok_put = await client.put(
         "/api/v1/admin/settings",
         headers={**headers, "If-Match": f'"{ver}"'},

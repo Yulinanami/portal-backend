@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from portal.auth.service import write_audit_log
-from portal.core.config import Settings
+from portal.core.config import Settings, assert_allowed_credential_origin
 from portal.core.constants import DEFAULT_MESSAGE_TYPES
 from portal.core.db import utcnow_naive
 from portal.core.redis import RedisHelper
@@ -234,6 +234,14 @@ async def save_admin_settings(
         if code not in endpoints_in:
             raise HTTPException(422, "入口配置不完整。")
         clean_ep = validate_http_endpoint(endpoints_in[code]) or ""
+        if clean_ep:
+            assert_allowed_credential_origin(
+                clean_ep,
+                platform_code=code,
+                settings=settings,
+                label=f"{code} 入口地址",
+                status_code=422,
+            )
         normalized_endpoints[code] = clean_ep
         p_row = await session.scalar(select(Platform).where(Platform.code == code))
         if p_row is None:
@@ -248,6 +256,14 @@ async def save_admin_settings(
     for fk in ("assistant", "data"):
         db_code = FRONTEND_KEY_TO_DB_CODE[fk]
         clean_u = validate_http_endpoint(urls_in[fk])
+        if clean_u:
+            assert_allowed_credential_origin(
+                clean_u,
+                platform_code=db_code,
+                settings=settings,
+                label=f"{fk} 入口地址",
+                status_code=422,
+            )
         normalized_urls[fk] = clean_u or ""
         p_row = await session.scalar(select(Platform).where(Platform.code == db_code))
         if p_row is None:

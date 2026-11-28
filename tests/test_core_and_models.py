@@ -108,6 +108,7 @@ async def test_identity_isolation_and_constraints(db_session: AsyncSession) -> N
     db_session.add(u1)
     await db_session.flush()
 
+        bound_origin="https://llm.ai.izaas.cn",
     ident = UserAuthIdentity(
         user_id=u1.id,
         auth_type="oidc",

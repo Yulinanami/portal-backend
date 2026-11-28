@@ -17,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
 from portal.auth.sso_platforms import resolve_runtime_endpoints
-from portal.core.config import Settings
+from portal.core.config import (
+    Settings,
+    assert_allowed_credential_origin,
+    normalize_origin,
+)
 from portal.core.crypto import TokenCipher, sha256_hex
 from portal.core.db import CST, utcnow_naive
 from portal.core.pagination import slice_page
@@ -114,9 +118,29 @@ class NewAPIClient:
         self.credential = credential
         self.bypass_cache = bypass_cache
 
+    def _assert_allowed_target(self) -> str:
+        return assert_allowed_credential_origin(
+            self.base,
+            platform_code="model",
+            settings=self.settings,
+            label="模型平台地址",
+            status_code=503,
+        )
+
+    def _credential_matches_origin(self) -> bool:
+        if self.credential is None or not self.credential.encrypted_secret:
+            return False
+        target_origin = normalize_origin(self.base)
+        bound = normalize_origin(self.credential.bound_origin)
+        return bool(target_origin and bound and target_origin == bound)
+
     def personal_token(self) -> tuple[str, str]:
+        target_origin = self._assert_allowed_target()
         if self.credential is None or not self.credential.encrypted_secret:
             raise HTTPException(503, CREDENTIAL_REQUIRED_MSG)
+        bound = normalize_origin(self.credential.bound_origin)
+        if not bound or bound != target_origin:
+            raise HTTPException(403, "个人令牌绑定的模型平台地址已变更，请重新绑定个人令牌。")
         if (
             self.credential.bound_employee_no
             and self.user.employee_no
@@ -133,7 +157,7 @@ class NewAPIClient:
         return secret, ext_id
 
     def has_personal_token(self) -> bool:
-        return bool(self.credential and self.credential.encrypted_secret)
+        return self._credential_matches_origin()
 
     async def request(
         self,
@@ -243,6 +267,7 @@ class NewAPIClient:
         return account
 
     async def _admin_auth_headers(self, *, refresh: bool = False) -> dict[str, str]:
+        self._assert_allowed_target()
         username = self.settings.newapi_admin_username.strip()
         password = self.settings.newapi_admin_password
         if not (username and password):
@@ -412,6 +437,7 @@ async def save_personal_credential(
         session, user=user, settings=settings, redis_helper=redis_helper
     )
     try:
+    bound_origin = client._assert_allowed_target()
         search_res = await client.admin_get(
             "/api/user/search",
             {"keyword": emp, "p": 1, "page_size": 10},
@@ -467,6 +493,7 @@ async def save_personal_credential(
                 external_user_id=str(matched_id),
                 bound_employee_no=emp,
                 encrypted_secret=encrypted,
+                bound_origin=bound_origin,
                 created_at=now,
                 updated_at=now,
             )
@@ -475,6 +502,7 @@ async def save_personal_credential(
         cred.external_user_id = str(matched_id)
         cred.bound_employee_no = emp
         cred.encrypted_secret = encrypted
+        cred.bound_origin = bound_origin
         cred.updated_at = now
 
     await write_audit_log(

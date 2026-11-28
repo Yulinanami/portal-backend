@@ -14,7 +14,7 @@ from joserfc.errors import JoseError
 from joserfc.jwk import KeySet, KeySetSerialization
 from redis.exceptions import RedisError
 
-from portal.core.config import Settings
+from portal.core.config import Settings, normalize_origin
 from portal.core.crypto import sha256_hex
 from portal.core.redis import RedisHelper
 
@@ -85,10 +85,16 @@ class AsyncOIDCClient:
         except RedisError:
             pass
 
+    def _assert_allowed_bridge_url(self, url: str, *, label: str) -> None:
+        origin = normalize_origin(url)
+        if not origin or origin not in self._settings.allowed_origins_for("bridge"):
+            raise OIDCError(f"{label}不在部署允许的凭据接收范围内")
+
     async def get_metadata(self, issuer_override: str | None = None) -> dict[str, Any]:
         issuer = self._issuer(issuer_override)
         if not issuer:
             raise OIDCError("未配置 OIDC_ISSUER")
+        self._assert_allowed_bridge_url(issuer, label="OIDC 身份源地址")
         cache_key = f"portal:oidc:meta:{sha256_hex(issuer)}"
         try:
             cached = await self._redis.get_json(cache_key)
@@ -103,6 +109,8 @@ class AsyncOIDCClient:
         for field in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
             if not meta.get(field):
                 raise OIDCError(f"发现文档缺少 {field}")
+        self._assert_allowed_bridge_url(str(meta["token_endpoint"]), label="OIDC 令牌端点")
+        self._assert_allowed_bridge_url(str(meta["jwks_uri"]), label="OIDC JWKS 端点")
         try:
             await self._redis.set_json(cache_key, meta, ttl_seconds=_METADATA_TTL)
         except RedisError:
@@ -111,6 +119,7 @@ class AsyncOIDCClient:
 
     async def get_jwks(self, issuer_override: str | None = None) -> KeySet:
         issuer = self._issuer(issuer_override)
+        self._assert_allowed_bridge_url(issuer, label="OIDC 身份源地址")
         cache_key = f"portal:oidc:jwks:{sha256_hex(issuer)}"
         raw_jwks: dict[str, Any] | None = None
         try:
@@ -122,7 +131,9 @@ class AsyncOIDCClient:
 
         if raw_jwks is None:
             meta = await self.get_metadata(issuer_override=issuer)
-            raw_jwks = await self._fetch_json(str(meta["jwks_uri"]))
+            jwks_uri = str(meta["jwks_uri"])
+            self._assert_allowed_bridge_url(jwks_uri, label="OIDC JWKS 端点")
+            raw_jwks = await self._fetch_json(jwks_uri)
             try:
                 await self._redis.set_json(cache_key, raw_jwks, ttl_seconds=_METADATA_TTL)
             except RedisError:
@@ -163,6 +174,8 @@ class AsyncOIDCClient:
         issuer_override: str | None = None,
     ) -> dict[str, Any]:
         meta = await self.get_metadata(issuer_override=issuer_override)
+        token_ep = str(meta["token_endpoint"])
+        self._assert_allowed_bridge_url(token_ep, label="OIDC 令牌端点")
         payload = {
             "grant_type": "authorization_code",
             "code": code,

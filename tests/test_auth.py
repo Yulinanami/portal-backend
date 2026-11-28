@@ -315,6 +315,7 @@ async def test_oidc_pkce_callback_replay_protection_and_identity_isolation(
     assert replay.status_code == 400
 
     # 验证同一用户直接换工号登录后清理旧 NewAPI 绑定并递增 authz_revision
+                bound_origin="https://llm.ai.izaas.cn",
     async with factory() as s:
         bound_u = await s.scalar(select(User).where(User.employee_no == "E100"))
         assert bound_u is not None and bound_u.name == "赵老师"
