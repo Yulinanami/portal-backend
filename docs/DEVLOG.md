@@ -336,6 +336,12 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src scripts/migrate_from_v1.py` 通过（75 source files）；`uv run pytest -v` **29 passed in 41.78s**；`../portal-project` 工作树干净未改动。
 - **遗留与下一步**：`S02` 仍待运维提供 AIStation 自签 CA 后配置 `AISTATION_CA_FILE`；`../portal-project` 保持只读。
 
+### `2026-11-28` — Step 30：新增 `README.md`
+- **完成项**：新增项目根目录 [README.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/README.md)，按实际代码与配置整理项目结构、Docker Compose（内置 MySQL `--profile local-db` 与外部 MySQL）部署步骤、本地 `uv` 开发与检查命令、`scripts/migrate_from_v1.py` V1 迁移用法及权威设计文档索引。
+- **配置/迁移/接口变更**：无代码、表结构或接口变更。
+- **验证结果**：核对所有目录路径、环境变量、CLI 参数及命令与源码/配置一致；工作树仅新增 `README.md` 与 `DEVLOG.md` 更新，`../portal-project` 严格只读干净。
+- **遗留与下一步**：无。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
