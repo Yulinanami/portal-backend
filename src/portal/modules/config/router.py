@@ -69,7 +69,7 @@ async def update_admin_settings(
     updated = await save_admin_settings(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         expected_version=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,

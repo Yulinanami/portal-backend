@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from redis.exceptions import RedisError
@@ -19,6 +17,7 @@ from portal.core.db import utcnow_naive
 from portal.core.redis import RedisHelper
 from portal.core.security import assert_version
 from portal.db.models import Platform, SystemSetting, User
+from portal.modules.config.schemas import SettingsIn
 
 CONFIG_SNAPSHOT_KEY = "portal:config:snapshot"
 CONFIG_SNAPSHOT_TTL = 300
@@ -30,28 +29,6 @@ FRONTEND_KEY_TO_DB_CODE = {
     "agent": "agent",
 }
 DB_CODE_TO_FRONTEND_KEY = {v: k for k, v in FRONTEND_KEY_TO_DB_CODE.items()}
-
-
-def validate_http_endpoint(value: Any, *, field_label: str = "入口") -> str | None:
-    if not isinstance(value, str) or len(value) > 2048:
-        raise HTTPException(422, f"{field_label}地址不正确。")
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    try:
-        parsed = urlsplit(cleaned)
-        _ = parsed.port
-    except ValueError as exc:
-        raise HTTPException(422, f"{field_label}必须是完整 HTTP/HTTPS 地址。") from exc
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or re.search(r"[\x00-\x20\x7f]", cleaned)
-    ):
-        raise HTTPException(422, f"{field_label}必须是完整 HTTP/HTTPS 地址。")
-    return cleaned
 
 
 async def build_config_and_platforms(
@@ -205,7 +182,7 @@ async def save_admin_settings(
     session: AsyncSession,
     *,
     actor: User,
-    data: dict[str, Any],
+    payload: SettingsIn,
     expected_version: int | None,
     request_id: str,
     client_ip: str,
@@ -221,19 +198,10 @@ async def save_admin_settings(
         raise HTTPException(503, "门户配置尚未初始化。")
     assert_version(sys_row.row_version, expected_version)
 
-    endpoints_in = data.get("endpoints")
-    if not isinstance(endpoints_in, dict):
-        raise HTTPException(422, "入口配置不完整。")
-    urls_in = data.get("urls")
-    if not isinstance(urls_in, dict) or "assistant" not in urls_in or "data" not in urls_in:
-        raise HTTPException(422, "门户入口配置不完整。")
-
     now = utcnow_naive()
     normalized_endpoints: dict[str, str] = {}
     for code in ("model", "agent", "compute", "bridge"):
-        if code not in endpoints_in:
-            raise HTTPException(422, "入口配置不完整。")
-        clean_ep = validate_http_endpoint(endpoints_in[code]) or ""
+        clean_ep: str = getattr(payload.endpoints, code)
         if clean_ep:
             assert_allowed_credential_origin(
                 clean_ep,
@@ -255,7 +223,7 @@ async def save_admin_settings(
     normalized_urls: dict[str, str] = {}
     for fk in ("assistant", "data"):
         db_code = FRONTEND_KEY_TO_DB_CODE[fk]
-        clean_u = validate_http_endpoint(urls_in[fk])
+        clean_u: str | None = getattr(payload.urls, fk) or None
         if clean_u:
             assert_allowed_credential_origin(
                 clean_u,
