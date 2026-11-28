@@ -12,9 +12,7 @@ from portal.auth.service import write_audit_log
 from portal.core.db import format_cst_date, utcnow_naive
 from portal.core.security import assert_version
 from portal.db.models import AboutPage, User
-
-MAX_INTRO_CHARS = 20_000
-MAX_ORG_CHARS = 50_000
+from portal.modules.about.schemas import AboutIn
 
 
 def _serialize_about(row: AboutPage) -> dict[str, Any]:
@@ -37,19 +35,13 @@ async def save_about(
     session: AsyncSession,
     *,
     actor: User,
-    data: dict[str, Any],
+    payload: AboutIn,
     expected_version: int | None,
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    intro = str(data.get("intro_markdown") or "")
-    org = str(data.get("org_markdown") or "")
-    if not intro.strip():
-        raise HTTPException(400, "中心概况简介不能为空。")
-    if len(intro) > MAX_INTRO_CHARS:
-        raise HTTPException(400, "中心概况简介不能超过 20000 字符。")
-    if len(org) > MAX_ORG_CHARS:
-        raise HTTPException(400, "组织架构情况不能超过 50000 字符。")
+    intro = payload.intro_markdown
+    org = payload.org_markdown
 
     use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
     stmt = select(AboutPage).where(AboutPage.id == 1)

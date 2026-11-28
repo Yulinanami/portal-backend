@@ -251,7 +251,21 @@ async def test_about_and_documents_immutability_and_export_import(
         await s.commit()
     headers = await login_as(client, redis_helper, cfg, admin)
 
-    # PUT /about 乐观锁生效
+    # PUT /about 输入由 Pydantic 校验 + 乐观锁生效
+    bad_blank = await client.put(
+        "/api/v1/admin/about",
+        headers={**headers, "If-Match": '"1"'},
+        json={"intro_markdown": "   ", "org_markdown": "x"},
+    )
+    assert bad_blank.status_code == 422
+
+    bad_long = await client.put(
+        "/api/v1/admin/about",
+        headers={**headers, "If-Match": '"1"'},
+        json={"intro_markdown": "a" * 20_001, "org_markdown": ""},
+    )
+    assert bad_long.status_code == 422
+
     upd_about = await client.put(
         "/api/v1/admin/about",
         headers={**headers, "If-Match": '"1"'},

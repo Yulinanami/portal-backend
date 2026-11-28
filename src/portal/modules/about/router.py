@@ -34,7 +34,7 @@ async def update_about(
     saved = await save_about(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         expected_version=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
