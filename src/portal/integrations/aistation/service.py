@@ -344,14 +344,10 @@ async def fetch_dashboard_resources(
     settings: Settings,
     redis_helper: RedisHelper,
     params: dict[str, Any],
+    days: int,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
     """平台算力资源总览：同时返回 sections 与 ResourceView.vue 所需的 dashboard（修复 F13/F14）。"""
-    days_str = str(params.get("days") or "7")
-    if days_str not in ("7", "30"):
-        raise HTTPException(400, "days 只支持 7 或 30。")
-    days = int(days_str)
-
     client = await make_aistation_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
@@ -547,15 +543,12 @@ async def fetch_dashboard_rankings(
     settings: Settings,
     redis_helper: RedisHelper,
     params: dict[str, Any],
+    days: int,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
     scope = str(params.get("scope") or "department")
     if scope not in ("department", "group"):
         raise HTTPException(400, "排行范围不正确。")
-    days_str = str(params.get("days") or "7")
-    if days_str not in ("7", "30"):
-        raise HTTPException(400, "days 只支持 7 或 30。")
-    days = int(days_str)
 
     if scope == "department":
         return build_result_meta(
@@ -1045,6 +1038,7 @@ async def fetch_personal_aistation(
     session: AsyncSession,
     user: User,
     params: dict[str, Any],
+    days: int,
     settings: Settings,
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
@@ -1056,10 +1050,6 @@ async def fetch_personal_aistation(
         limit = max(1, min(20, int(params.get("limit") or 20)))
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "limit 必须是整数。") from exc
-    days_str = str(params.get("days") or "30")
-    if days_str not in ("7", "30"):
-        raise HTTPException(400, "days 只支持 7 或 30。")
-    days = int(days_str)
 
     uid_str = str(user.id)
     client = await make_aistation_client(

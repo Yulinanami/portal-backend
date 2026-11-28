@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -189,16 +189,17 @@ async def _newapi_start_url(
     if not isinstance(flow_token, str) or not flow_token.strip():
         raise PlatformSSOError("模型平台未返回有效登录状态，请联系管理员核对接口版本。")
 
-    parts = urlsplit(authorize_ep)
-    params = dict(parse_qsl(parts.query, keep_blank_values=True))
-    params.update(
-        client_id=client_id,
-        redirect_uri=redirect_uri,
-        response_type="code",
-        scope="openid profile email",
-        state=flow_token.strip(),
+    return str(
+        httpx.URL(authorize_ep).copy_merge_params(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid profile email",
+                "state": flow_token.strip(),
+            }
+        )
     )
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), ""))
 
 
 async def _research_start_url(

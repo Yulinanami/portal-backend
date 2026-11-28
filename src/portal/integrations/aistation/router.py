@@ -24,6 +24,7 @@ from portal.integrations.aistation.service import (
     make_aistation_client,
 )
 from portal.integrations.aistation.sm2 import AIStationError
+from portal.integrations.base import requested_days
 
 router = APIRouter()
 
@@ -35,12 +36,14 @@ async def dashboard_resources(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    days: int = 7,
 ) -> Response:
     res = await fetch_dashboard_resources(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
         params=dict(request.query_params),
+        days=requested_days(days),
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_response(res, meta=res.get("_meta"))
@@ -53,12 +56,14 @@ async def dashboard_rankings(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    days: int = 7,
 ) -> Response:
     res = await fetch_dashboard_rankings(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
         params=dict(request.query_params),
+        days=requested_days(days),
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_response(res, meta=res.get("_meta"))
@@ -175,11 +180,13 @@ async def personal_aistation(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    days: int = 30,
 ) -> Response:
     res = await fetch_personal_aistation(
         session=db,
         user=auth.user,
         params=dict(request.query_params),
+        days=requested_days(days),
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),

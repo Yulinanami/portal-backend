@@ -389,6 +389,14 @@
   4. `auth/oidc.py` 的 `new_pkce` 直接用 `joserfc.util.urlsafe_b64encode` 生成无填充的 challenge 编码，移除仅供此处使用的 `b64url`。
 - **验证结果**：已按授权使用项目 uv 环境执行四项本地定向断言，全部通过，退出码为 0。Fernet 覆盖有效密钥、无效的 44 字节输入与普通口令；缓存键覆盖乱序参数与空格编码；Datahub 使用模拟上游，覆盖日期优先与东八区当日回退；PKCE challenge 与从 verifier 独立重算的无填充 Base64URL 结果一致。
 
+### `2026-11-29` — Step 36：技术栈复查，替换手写 URL 参数合并与 days 校验
+- **完成项**：
+  1. [auth/sso_platforms.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/sso_platforms.py) 的 `_newapi_start_url` 不再用 `urlsplit`/`parse_qsl`/`urlencode`/`urlunsplit` 手动合并授权参数，改为与 `oidc.authorize_url` 相同的 `httpx.URL.copy_merge_params`，并删除多余导入。已实测两种写法输出逐字一致。
+  2. [aistation/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/aistation/service.py) 删除 3 处手写的 `days_str not in ("7", "30")`。[aistation/router.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/aistation/router.py) 与其他集成路由保持一致，改为声明 `days: int` 并调用已有的 `requested_days`。
+- **配置/迁移/接口变更**：无表结构、环境变量或 Redis 键变更。AIStation `dashboard/resources`、`dashboard/rankings`、`personal/aistation` 收到非整数 `days` 时，返回码由 400 变为 422；超出 7/30 时仍返回 400，文案统一为 `requested_days` 的文案。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -q` 39 passed（35.87s），覆盖 Step 35 与本轮改动。
+- **遗留与下一步**：以下项已排查但未改动，均已记入 `docs/2026-11-29-现有实现复用补查计划.md`，待主人确认后再处理：布尔真值表、`limit` 解析、`read` 筛选、XFF 解析、`_num` 重复。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
