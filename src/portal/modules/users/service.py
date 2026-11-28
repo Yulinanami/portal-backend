@@ -194,12 +194,9 @@ async def save_person(
         raise HTTPException(403, "超级管理员不能通过人员管理分配。")
     target_status = "active" if payload.status == "启用" else "disabled"
 
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
     old: User | None = None
     if user_id is not None:
-        stmt = select(User).where(User.id == user_id)
-        if use_for_update:
-            stmt = stmt.with_for_update()
+        stmt = select(User).where(User.id == user_id).with_for_update()
         old = await session.scalar(stmt)
         if old is None:
             raise HTTPException(404, "人员不存在。")
@@ -307,10 +304,7 @@ async def unbind_person_identity(
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(User).where(User.id == user_id)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(User).where(User.id == user_id).with_for_update()
     target = await session.scalar(stmt)
     if target is None:
         raise HTTPException(404, "人员不存在。")

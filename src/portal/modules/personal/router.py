@@ -13,6 +13,7 @@ from portal.auth.session import (
 )
 from portal.core.pagination import slice_page
 from portal.core.responses import current_request_id, ok_response
+from portal.integrations.base import requested_days
 from portal.modules.personal.schemas import ReadAllIn
 from portal.modules.personal.service import (
     fetch_personal_records,
@@ -102,12 +103,10 @@ async def personal_overview(
     redis_helper: CacheRedis,
     days: int = 30,
 ) -> Response:
-    if days not in (7, 30):
-        raise HTTPException(400, "days 只支持 7 或 30。")
     data = await personal_overview_payload(
         session=db,
         actor=auth.user,
-        days=days,
+        days=requested_days(days),
         params=dict(request.query_params),
         settings=settings,
         redis_helper=redis_helper,

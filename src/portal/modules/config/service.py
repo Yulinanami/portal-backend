@@ -189,10 +189,7 @@ async def save_admin_settings(
     settings: Settings,
     redis_helper: RedisHelper,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(SystemSetting).where(SystemSetting.id == 1)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
     sys_row = await session.scalar(stmt)
     if sys_row is None:
         raise HTTPException(503, "门户配置尚未初始化。")

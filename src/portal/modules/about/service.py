@@ -43,10 +43,7 @@ async def save_about(
     intro = payload.intro_markdown
     org = payload.org_markdown
 
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(AboutPage).where(AboutPage.id == 1)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(AboutPage).where(AboutPage.id == 1).with_for_update()
     row = await session.scalar(stmt)
     if row is None:
         raise HTTPException(503, "中心概况尚未初始化，请先执行初始化。")

@@ -79,18 +79,13 @@ async def _upsert_document_in_tx(
     importing: bool,
     force_update: bool | None = None,
 ) -> Manual:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1)
-    if use_for_update:
-        sys_stmt = sys_stmt.with_for_update()
+    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
     sys_row = await session.scalar(sys_stmt)
     if sys_row is None:
         raise HTTPException(503, "门户配置尚未初始化。")
 
     raw_id = payload.id
-    man_stmt = select(Manual).where(Manual.id == raw_id)
-    if use_for_update:
-        man_stmt = man_stmt.with_for_update()
+    man_stmt = select(Manual).where(Manual.id == raw_id).with_for_update()
     old = await session.scalar(man_stmt)
 
     if force_update is False and old is not None:
@@ -219,10 +214,7 @@ async def import_documents_library(
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1)
-    if use_for_update:
-        sys_stmt = sys_stmt.with_for_update()
+    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
     sys_row = await session.scalar(sys_stmt)
     if sys_row is None:
         raise HTTPException(503, "门户配置尚未初始化。")

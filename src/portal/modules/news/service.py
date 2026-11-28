@@ -450,13 +450,10 @@ async def save_article(
         if asset is None:
             raise HTTPException(400, "封面图片不存在。")
 
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
     now = utcnow_naive()
     old: NewsArticle | None = None
     if news_id is not None:
-        stmt = select(NewsArticle).where(NewsArticle.id == news_id)
-        if use_for_update:
-            stmt = stmt.with_for_update()
+        stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
         old = await session.scalar(stmt)
         if old is None:
             raise HTTPException(404, "这条新闻不存在。")
@@ -541,10 +538,7 @@ async def change_article_status(
 ) -> dict[str, Any]:
     if new_status not in STATUSES:
         raise HTTPException(400, "状态不正确。")
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(NewsArticle).where(NewsArticle.id == news_id)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
     art = await session.scalar(stmt)
     if art is None:
         raise HTTPException(404, "这条新闻不存在。")
@@ -590,10 +584,7 @@ async def delete_article(
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(NewsArticle).where(NewsArticle.id == news_id)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
     art = await session.scalar(stmt)
     if art is None:
         raise HTTPException(404, "这条新闻不存在。")
@@ -626,12 +617,9 @@ async def save_category(
     category_id: int | None = None,
     expected_version: int | None = None,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
     current: NewsCategory | None = None
     if category_id is not None:
-        stmt = select(NewsCategory).where(NewsCategory.id == category_id)
-        if use_for_update:
-            stmt = stmt.with_for_update()
+        stmt = select(NewsCategory).where(NewsCategory.id == category_id).with_for_update()
         current = await session.scalar(stmt)
         if current is None:
             raise HTTPException(404, "栏目不存在。")
@@ -664,9 +652,7 @@ async def save_category(
 
     if current is not None and current.is_visible == 1 and is_visible == 0:
         # 与删除可见栏目共用行锁保护最后一个可见栏目（修复 F21）。
-        vis_stmt = select(NewsCategory).where(NewsCategory.is_visible == 1)
-        if use_for_update:
-            vis_stmt = vis_stmt.with_for_update()
+        vis_stmt = select(NewsCategory).where(NewsCategory.is_visible == 1).with_for_update()
         visible_cats = list((await session.scalars(vis_stmt)).all())
         if len(visible_cats) <= 1:
             raise HTTPException(409, "至少保留一个显示中的栏目。")
@@ -735,10 +721,7 @@ async def delete_category(
     request_id: str,
     client_ip: str,
 ) -> dict[str, Any]:
-    use_for_update = session.bind is not None and session.bind.dialect.name != "sqlite"
-    stmt = select(NewsCategory).where(NewsCategory.id == category_id)
-    if use_for_update:
-        stmt = stmt.with_for_update()
+    stmt = select(NewsCategory).where(NewsCategory.id == category_id).with_for_update()
     current = await session.scalar(stmt)
     if current is None:
         raise HTTPException(404, "栏目不存在。")
@@ -756,9 +739,7 @@ async def delete_category(
         raise HTTPException(409, f"该栏目下还有 {used_count} 条内容，请先迁移或删除。")
 
     if current.is_visible == 1:
-        vis_stmt = select(NewsCategory).where(NewsCategory.is_visible == 1)
-        if use_for_update:
-            vis_stmt = vis_stmt.with_for_update()
+        vis_stmt = select(NewsCategory).where(NewsCategory.is_visible == 1).with_for_update()
         visible_cats = list((await session.scalars(vis_stmt)).all())
         if len(visible_cats) <= 1:
             raise HTTPException(409, "至少保留一个显示中的栏目。")
