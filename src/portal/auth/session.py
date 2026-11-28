@@ -14,7 +14,7 @@ from portal.auth.service import load_user_bundle
 from portal.auth.sso_platforms import resolve_effective_issuer
 from portal.core.config import Settings, get_settings
 from portal.core.crypto import sha256_hex
-from portal.core.db import get_db
+from portal.core.db import get_db, release_readonly_session
 from portal.core.limiter import extract_client_ip
 from portal.core.redis import RedisHelper, get_redis
 from portal.core.security import check_csrf, check_origin
@@ -101,6 +101,7 @@ async def _resolve_auth_context(
 
     next_ttl = max(1, min(settings.session_idle_seconds, max_remaining))
     await redis_helper.client.expire(key, next_ttl)
+    await release_readonly_session(db)
 
     return AuthContext(
         user=user,

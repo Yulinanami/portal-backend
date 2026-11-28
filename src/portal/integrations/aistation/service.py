@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.sso_platforms import resolve_runtime_endpoints
 from portal.core.config import Settings
-from portal.core.db import CST
+from portal.core.db import CST, release_readonly_session
 from portal.core.pagination import slice_page
 from portal.core.redis import RedisHelper
 from portal.db.models import User
@@ -139,6 +139,7 @@ async def make_aistation_client(
     bypass_cache: bool = False,
 ) -> AsyncAIStationClient:
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     portal_base = endpoints.get("compute") or settings.effective_aistation_base
     return AsyncAIStationClient(
         portal_base=portal_base,

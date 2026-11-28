@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from portal.auth.sso_platforms import resolve_runtime_endpoints
 from portal.core.config import Settings
 from portal.core.constants import RESEARCH_CAPABILITIES
-from portal.core.db import cst_today_str
+from portal.core.db import cst_today_str, release_readonly_session
 from portal.core.redis import RedisHelper
 from portal.db.models import User
 from portal.integrations.base import (
@@ -207,6 +207,7 @@ async def fetch_overview(
     resolved_scope = resolve_integration_scope(user, scope)
     resolved_label = scope_label(resolved_scope)
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     base = endpoints.get("research") or settings.research_base
     token = settings.research_token.strip()
     if not token:
@@ -373,6 +374,7 @@ async def fetch_tasks(
     if not token or not emp:
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     base = endpoints.get("research") or settings.research_base
     res = await fetch_integration_pages(
         system=SYSTEM,

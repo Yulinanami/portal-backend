@@ -24,7 +24,7 @@ from portal.core.config import (
     normalize_origin,
 )
 from portal.core.crypto import TokenCipher, sha256_hex
-from portal.core.db import CST
+from portal.core.db import CST, release_readonly_session
 from portal.core.pagination import slice_page
 from portal.core.redis import RedisHelper
 from portal.db.models import ExternalAppRef, User, UserPlatformCredential
@@ -113,9 +113,9 @@ async def _load_personal_console_cred(
             UserPlatformCredential.platform_code == "dify",
         )
     )
+    await release_readonly_session(session)
     if row is None:
         return None
-    try:
     bound = normalize_origin(row.bound_origin)
     if not expected_origin or not bound or bound != expected_origin:
         return None

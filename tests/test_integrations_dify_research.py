@@ -672,3 +672,60 @@ async def test_dify_partial_sub_errors_and_failed_snapshot_model_ready(
     assert snap_fail.status_code == 200
     assert snap_fail.json()["data"]["model_ready"] is False
     assert snap_fail.json()["data"]["apps"]["state"] == "failed"
+
+
+async def test_db_session_released_before_external_upstream_http_call(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """外部聚合外呼前必须结束只读数据库事务，避免等待慢上游期间占用连接池。"""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from portal.integrations.research.service import fetch_overview
+
+    _client, factory, cfg, redis_helper = portal_client
+    cfg.research_token = "res-tok"
+
+    async with factory() as s:
+        user = User(employee_no="EMP-DB", name="连接测试", role_code="member", status="active")
+        s.add(user)
+        await s.commit()
+
+    in_tx_during_http: list[bool] = []
+    active_session: AsyncSession | None = None
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        assert active_session is not None
+        in_tx_during_http.append(active_session.in_transaction())
+        req = httpx.Request(method, str(url))
+        if parsed.path.endswith("/statistics"):
+            return httpx.Response(
+                200,
+                json={"meta": {"as_of": "2026-11-28"}, "overview": {}, "daily": []},
+                request=req,
+            )
+        return httpx.Response(200, json={"items": [], "total": 0}, request=req)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+
+    async with factory() as session:
+        active_session = session
+        res = await fetch_overview(
+            session=session,
+            user=user,
+            scope="self",
+            days=7,
+            settings=cfg,
+            redis_helper=redis_helper,
+        )
+        assert res["state"] == "ready"
+        assert in_tx_during_http and all(v is False for v in in_tx_during_http)

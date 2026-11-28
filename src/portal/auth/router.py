@@ -43,6 +43,7 @@ from portal.auth.templates import (
     render_start_page,
 )
 from portal.core.crypto import sha256_hex
+from portal.core.db import release_readonly_session
 from portal.core.limiter import extract_client_ip, limiter
 from portal.core.responses import current_request_id, error_response, ok_response
 from portal.db.models import Department
@@ -225,6 +226,7 @@ async def sso_begin(
     payload: dict[str, Any] = {"mode": settings.auth_mode, "redirect": redirect_uri}
 
     endpoints = await resolve_runtime_endpoints(db, settings)
+    await release_readonly_session(db)
     bridge_issuer = endpoints.get("bridge") or settings.oidc_issuer
 
     if settings.auth_mode == "oidc":
@@ -428,6 +430,7 @@ async def sso_launch(
     if auth is None:
         return RedirectResponse("/login", status_code=302)
 
+    await release_readonly_session(db)
     endpoints = await resolve_runtime_endpoints(db, settings)
     if platform == "aistation" and request.query_params.get("mode") == "home":
         try:
@@ -473,6 +476,7 @@ async def prepare_platform_sso(
             status_code=401,
             data={"login_url": "/login"},
         )
+    await release_readonly_session(db)
     endpoints = await resolve_runtime_endpoints(db, settings)
     try:
         target = await build_platform_authorization_url(platform, auth.person, settings, endpoints)

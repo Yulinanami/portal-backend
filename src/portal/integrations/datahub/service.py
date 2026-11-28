@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.sso_platforms import resolve_runtime_endpoints
 from portal.core.config import Settings
-from portal.core.db import cst_today_str
+from portal.core.db import cst_today_str, release_readonly_session
 from portal.core.pagination import slice_page
 from portal.core.redis import RedisHelper
 from portal.db.models import User
@@ -106,6 +106,7 @@ async def fetch_statistics(
     resolved_scope = resolve_integration_scope(user, scope)
     resolved_label = scope_label(resolved_scope)
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     base = endpoints.get("data") or settings.effective_datahub_base
     token = settings.datahub_token.strip()
     if not token:
@@ -235,6 +236,7 @@ async def fetch_catalog(
     """数据集目录：按权限与范围拉取上游分页并在门户侧筛选分页。"""
     resolved_scope = resolve_integration_scope(user, str(params.get("scope") or ""))
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     base = endpoints.get("data") or settings.effective_datahub_base
     token = settings.datahub_token.strip()
     page = params.get("page", 1)
@@ -333,6 +335,7 @@ async def fetch_tasks(
     if not token or not emp:
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     base = endpoints.get("data") or settings.effective_datahub_base
     res = await fetch_integration_pages(
         system=SYSTEM,

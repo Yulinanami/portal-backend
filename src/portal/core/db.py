@@ -94,3 +94,17 @@ async def get_db() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def release_readonly_session(session: AsyncSession) -> None:
+    """在发起外部平台 HTTP 请求前结束只读事务并立即归还数据库连接池槽位。
+
+    仅在存在活动事务且无未提交写变更时调用 `close()`：SQLAlchemy 2.0 中 `close()`
+    会执行 `expunge_all()` 并回滚只读事务、归还物理连接，保留已加载属性，后续若确需
+    写审计或业务落库会自动开启新的短事务。
+    """
+    if not session.in_transaction():
+        return
+    if session.new or session.dirty or session.deleted:
+        return
+    await session.close()

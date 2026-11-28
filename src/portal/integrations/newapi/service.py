@@ -12,7 +12,7 @@ import httpx
 import orjson
 from defusedcsv import csv as defusedcsv
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import write_audit_log
@@ -23,7 +23,7 @@ from portal.core.config import (
     normalize_origin,
 )
 from portal.core.crypto import TokenCipher, sha256_hex
-from portal.core.db import CST, utcnow_naive
+from portal.core.db import CST, release_readonly_session, utcnow_naive
 from portal.core.pagination import slice_page
 from portal.core.redis import RedisHelper
 from portal.db.models import User, UserPlatformCredential
@@ -389,6 +389,7 @@ async def build_newapi_client(
             UserPlatformCredential.platform_code == "newapi",
         )
     )
+    await release_readonly_session(session)
     return NewAPIClient(
         base_url=base_url,
         settings=settings,
@@ -436,8 +437,8 @@ async def save_personal_credential(
     client = await build_newapi_client(
         session, user=user, settings=settings, redis_helper=redis_helper
     )
-    try:
     bound_origin = client._assert_allowed_target()
+    try:
         search_res = await client.admin_get(
             "/api/user/search",
             {"keyword": emp, "p": 1, "page_size": 10},
@@ -492,8 +493,8 @@ async def save_personal_credential(
                 platform_code="newapi",
                 external_user_id=str(matched_id),
                 bound_employee_no=emp,
-                encrypted_secret=encrypted,
                 bound_origin=bound_origin,
+                encrypted_secret=encrypted,
                 created_at=now,
                 updated_at=now,
             )
@@ -501,8 +502,8 @@ async def save_personal_credential(
     else:
         cred.external_user_id = str(matched_id)
         cred.bound_employee_no = emp
-        cred.encrypted_secret = encrypted
         cred.bound_origin = bound_origin
+        cred.encrypted_secret = encrypted
         cred.updated_at = now
 
     await write_audit_log(
@@ -538,8 +539,12 @@ async def clear_personal_credential(
     client = await build_newapi_client(
         session, user=user, settings=settings, redis_helper=redis_helper
     )
-    if client.credential is not None:
-        await session.delete(client.credential)
+    await session.execute(
+        delete(UserPlatformCredential).where(
+            UserPlatformCredential.user_id == user.id,
+            UserPlatformCredential.platform_code == "newapi",
+        )
+    )
     await write_audit_log(
         session,
         actor_user_id=user.id,
