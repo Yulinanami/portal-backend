@@ -1,11 +1,10 @@
-"""密码哈希（Argon2id + 旧 PBKDF2 兼容无感升级）与 Fernet 对称加解密。"""
+"""密码哈希（Argon2id）与 Fernet 对称加解密。"""
 
 from __future__ import annotations
 
 import base64
 import binascii
 import hashlib
-import secrets
 from typing import Any
 
 import orjson
@@ -61,31 +60,9 @@ def hash_password(password: str) -> str:
     return _PASSWORD_HASH.hash(password)
 
 
-def _verify_legacy_pbkdf2(password: str, stored_hash: str) -> bool:
-    """兼容验证老库迁移过来的 PBKDF2-SHA256 密码格式。"""
-    try:
-        algorithm, iterations_str, salt_b64, expected_b64 = stored_hash.split("$")
-        if algorithm != "pbkdf2_sha256":
-            return False
-        derived = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            base64.urlsafe_b64decode(salt_b64.encode("ascii")),
-            int(iterations_str),
-        )
-        expected = base64.urlsafe_b64decode(expected_b64.encode("ascii"))
-        return secrets.compare_digest(derived, expected)
-    except (ValueError, TypeError, binascii.Error):
-        return False
-
-
 def verify_and_update_password(password: str, stored_hash: str | None) -> tuple[bool, str | None]:
-    """核验密码；若命中旧版 PBKDF2 或旧参数哈希，顺带返回升级后的 Argon2 哈希。"""
+    """核验 Argon2id 密码；若参数升级则顺带返回新哈希。"""
     if not stored_hash or not password:
-        return False, None
-    if stored_hash.startswith("pbkdf2_sha256$"):
-        if _verify_legacy_pbkdf2(password, stored_hash):
-            return True, hash_password(password)
         return False, None
     try:
         verified, updated_hash = _PASSWORD_HASH.verify_and_update(password, stored_hash)

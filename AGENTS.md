@@ -11,7 +11,7 @@
   1. **不重复造轮子**：优先使用成熟开源库（`pydantic-settings`、`joserfc`、`pwdlib[argon2]`、`cryptography.fernet`、`slowapi`、`tenacity`、`structlog`、`asgi-correlation-id`、`orjson`、`filetype`、`defusedcsv`、`markdown-it-py`、`uv`）。
   2. **容器收拢与基础设施**：合并原 `auth` + `business` 为单后端容器 `portal`，前置 `gateway`（Nginx TLS），引入 `redis:7-alpine` 托管会话 / 限流 / 隔离缓存 / 分布式锁，对接既有 `MySQL 8`（另提供 `--profile local-db` 本地开发数据库）。
   3. **配置统一**：唯一静态 `.env` + 数据库运行时平台配置（Redis `portal:config:snapshot` 缓存），彻底废除多份 `.env`、`platforms.local.json` 与运行时改写 `os.environ`。
-  4. **从 0 建表 + 只迁数据**：重建 18 张精简规范业务表，`news_assets` 图片二进制落 Docker Volume 目录，通过 `scripts/migrate_from_v1.py` 只读抽取并清洗迁移老库有效数据。
+  4. **从 0 建表、不做旧库迁移兼容**：独立维护 18 张精简规范业务表，`news_assets` 图片二进制落 Docker Volume 目录，新后端仅使用自有表结构，禁止引入任何兼容旧数据库或旧版遗留逻辑的代码。
   5. **外部桥梁与已确认口径**：
      - 继续对接外部已部署 OIDC / MSSO 桥及各平台 SSO 入口，不在本项目重建桥。
      - 彻底剔除 `demo_data.json` 假人/假账单兜底；科研/数据未配置接入时返回真实空列表与 `not_connected` 状态（`as_of` 为东八区当日 `'YYYY-MM-DD'`）。
@@ -35,7 +35,7 @@
 1. **开发进度与决策日志**：`docs/DEVLOG.md`
    - **硬性要求**：每次新会话先读取当前阶段与待办清单；**每完成一个实施步骤或做出架构/接口变更，必须同步更新 `docs/DEVLOG.md`**，确保进度可追踪、可交接。
 2. **总体架构、组件选型、配置字典与缺陷修复矩阵**：`docs/01-总体架构与技术方案.md`
-3. **18 张表结构、Redis 键空间与老库 ETL 迁移规则**：`docs/02-数据库设计与迁移方案.md`
+3. **18 张表结构与 Redis 键空间设计**：`docs/02-数据库设计与迁移方案.md`
 4. **全量 HTTP 路由契约、响应边界与五大上游平台适配细节**：`docs/03-接口契约与模块详细设计.md`
 
 ---
@@ -59,7 +59,7 @@
 5. **禁止重复实现工具函数**：同一工具被 ≥2 处使用就必须上收到 `core/` 或 `integrations/base.py`，不得在兄弟模块各复制一份（`_requested_days`、`_day`、`TASK_DONE_STATES` 都踩过）。
 6. **禁止重复校验**：请求体已由 Pydantic 模型保证类型后，service 不得再写一遍 `isinstance` / 字符串真值判断；模型与业务各管一层——模型管类型与必填，service 管业务规则（长度、状态机、唯一性）。
 7. **新增依赖前先核对既有依赖**：不得声明了却从未使用（`Authlib` 是反例），也不得为一个小函数引入重依赖；引入前确认是否为纯 Python、是否需要系统库。
-8. **契约相关逻辑不换库**：统一响应封套、`ETag`/`If-Match` 乐观锁、`Origin`/`CSRF` 校验、院网私有 SSO 协议、老库 ETL 映射，均以现有实现为准；引入会改变 HTTP 响应形态的库视为违规。
+8. **契约相关逻辑不换库**：统一响应封套、`ETag`/`If-Match` 乐观锁、`Origin`/`CSRF` 校验、院网私有 SSO 协议，均以现有实现为准；引入会改变 HTTP 响应形态的库视为违规。
 
 **交付前自查（每条改动都要过一遍）**：
 

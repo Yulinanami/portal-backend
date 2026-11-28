@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import re
 import time
 from collections.abc import AsyncIterator
@@ -22,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from portal.auth.service import bind_sso_user
 from portal.core.config import Settings, clear_settings_cache
+from portal.core.crypto import hash_password
 from portal.core.db import get_db
 from portal.core.redis import RedisHelper, get_redis
 from portal.db.models import AuditLog, User, UserAuthIdentity, UserPlatformCredential
@@ -104,18 +103,11 @@ async def test_public_login_pages_and_sso_assets(
     assert r_missing.status_code == 404
 
 
-async def test_local_admin_login_csrf_rate_limit_and_pbkdf2_upgrade(
+async def test_local_admin_login_csrf_and_rate_limit(
     auth_client: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession], Settings],
 ) -> None:
     client, factory, _ = auth_client
 
-    salt = b"saltsaltsaltsalt"
-    derived = hashlib.pbkdf2_hmac("sha256", b"LegacyPass#123", salt, 260_000)
-    pbkdf2_hash = (
-        f"pbkdf2_sha256$260000$"
-        f"{base64.urlsafe_b64encode(salt).decode('ascii')}$"
-        f"{base64.urlsafe_b64encode(derived).decode('ascii')}"
-    )
     async with factory() as s:
         u = User(employee_no=None, name="超级运维", role_code="super_admin", status="active")
         s.add(u)
@@ -125,7 +117,7 @@ async def test_local_admin_login_csrf_rate_limit_and_pbkdf2_upgrade(
                 user_id=u.id,
                 auth_type="local_password",
                 username="rootadmin",
-                password_hash=pbkdf2_hash,
+                password_hash=hash_password("AdminPass#123"),
             )
         )
         await s.commit()
@@ -166,17 +158,17 @@ async def test_local_admin_login_csrf_rate_limit_and_pbkdf2_upgrade(
     assert nxt2 is not None
     csrf = nxt2.group(1)
 
-    # 清掉该测试限流键，再用新账号测正常 PBKDF2 升级与会话签发
+    # 清掉该测试限流键，测正常 Argon2id 登录与会话签发
     await RedisHelper(get_redis()).delete_prefix("portal:rl:admin_fail:")
     ok_resp = await client.post(
         "/admin-login",
-        data={"username": "rootadmin", "password": "LegacyPass#123", "_csrf": csrf},
+        data={"username": "rootadmin", "password": "AdminPass#123", "_csrf": csrf},
     )
     assert ok_resp.status_code == 302
     assert ok_resp.headers["location"] == "/"
     assert "portal_session" in client.cookies
 
-    # 验证哈希已被静默升级到 Argon2id，且审计写入了 IP
+    # 验证审计写入了客户端 IP
     async with factory() as s:
         ident = await s.scalar(
             select(UserAuthIdentity).where(UserAuthIdentity.username == "rootadmin")
@@ -315,7 +307,6 @@ async def test_oidc_pkce_callback_replay_protection_and_identity_isolation(
     assert replay.status_code == 400
 
     # 验证同一用户直接换工号登录后清理旧 NewAPI 绑定并递增 authz_revision
-                bound_origin="https://llm.ai.izaas.cn",
     async with factory() as s:
         bound_u = await s.scalar(select(User).where(User.employee_no == "E100"))
         assert bound_u is not None and bound_u.name == "赵老师"
@@ -324,6 +315,7 @@ async def test_oidc_pkce_callback_replay_protection_and_identity_isolation(
                 user_id=bound_u.id,
                 platform_code="newapi",
                 bound_employee_no="E100",
+                bound_origin="https://llm.ai.izaas.cn",
                 encrypted_secret="enc-token",
             )
         )

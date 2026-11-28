@@ -11,14 +11,13 @@ from sqlalchemy import delete, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import (
-    DEMO_ISSUER,
     clean_email,
     compute_identity_state,
     load_user_bundle,
     serialize_person,
     write_audit_log,
-from portal.auth.sso_platforms import resolve_effective_issuer
 )
+from portal.auth.sso_platforms import resolve_effective_issuer
 from portal.core.config import Settings
 from portal.core.constants import ROLE_DESCRIPTIONS, ROLES
 from portal.core.db import utcnow_naive
@@ -165,7 +164,7 @@ async def _count_usable_admins(
     issuer = await resolve_effective_issuer(session, settings)
     ext_cond = UserAuthIdentity.auth_type.in_(("oidc", "msso")) & UserAuthIdentity.subject.is_not(
         None
-    ) & (UserAuthIdentity.issuer != DEMO_ISSUER)
+    )
     if issuer:
         ext_cond = ext_cond & (UserAuthIdentity.issuer == issuer)
 
@@ -182,10 +181,10 @@ async def _count_usable_admins(
             User.status == "active",
             or_(ext_cond, local_cond),
         )
+    )
     if exclude_user_id is not None:
         stmt = stmt.where(User.id != exclude_user_id)
     cnt = await session.scalar(stmt)
-    )
     return int(cnt or 0)
 
 
@@ -367,17 +366,15 @@ async def unbind_person_identity(
     state, issuer, _ = compute_identity_state(identities, effective_issuer)
     if state == "unbound":
         raise HTTPException(409, "该人员尚未绑定登录身份。")
-    if state not in ("demo", "stale"):
+    if state != "stale":
         raise HTTPException(
             400,
             "当前身份与认证配置一致，不能在此解绑；如需重置请使用运维脚本。",
         )
 
     role_before = target.role_code
-    role_after = "researcher" if (state == "demo" and target.role_code == "admin") else role_before
     for ident in identities:
         await session.delete(ident)
-    target.role_code = role_after
     target.authz_revision += 1
     target.row_version += 1
     target.updated_at = utcnow_naive()
@@ -397,7 +394,7 @@ async def unbind_person_identity(
             "issuer": issuer,
             "identity_state": state,
             "role_before": role_before,
-            "role_after": role_after,
+            "role_after": role_before,
         },
     )
     await session.commit()
@@ -408,29 +405,14 @@ async def unbind_person_identity(
 
 
 async def role_statistics(session: AsyncSession) -> dict[str, Any]:
-    demo_uids = (
-        select(UserAuthIdentity.user_id)
-        .where(UserAuthIdentity.issuer == DEMO_ISSUER)
-        .scalar_subquery()
-    )
     rows = (
         await session.execute(
             select(User.role_code, func.count(User.id))
-            .where(User.status == "active", User.id.not_in(demo_uids))
+            .where(User.status == "active")
             .group_by(User.role_code)
         )
     ).all()
     counts = {code: int(cnt) for code, cnt in rows}
-    demo_count = int(
-        (
-            await session.scalar(
-                select(func.count(func.distinct(UserAuthIdentity.user_id))).where(
-                    UserAuthIdentity.issuer == DEMO_ISSUER
-                )
-            )
-        )
-        or 0
-    )
     return {
         "items": [
             {
@@ -442,5 +424,5 @@ async def role_statistics(session: AsyncSession) -> dict[str, Any]:
             }
             for code, label in ROLES.items()
         ],
-        "demo_accounts": demo_count,
+        "demo_accounts": 0,
     }

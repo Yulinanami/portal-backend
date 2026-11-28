@@ -23,7 +23,6 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY src ./src
-COPY scripts ./scripts
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh
 COPY --from=frontend /build/frontend/dist /app/frontend/dist
 

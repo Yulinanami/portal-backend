@@ -372,8 +372,7 @@ async def logout(
 ) -> RedirectResponse:
     await revoke_portal_session(redis_helper, request.cookies.get(SESSION_COOKIE))
     resp = RedirectResponse("/", status_code=302)
-    for name in (SESSION_COOKIE, "portal_demo_user", "portal_demo_csrf", "portal_sid"):
-        resp.delete_cookie(name)
+    resp.delete_cookie(SESSION_COOKIE)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -430,8 +429,8 @@ async def sso_launch(
     if auth is None:
         return RedirectResponse("/login", status_code=302)
 
-    await release_readonly_session(db)
     endpoints = await resolve_runtime_endpoints(db, settings)
+    await release_readonly_session(db)
     if platform == "aistation" and request.query_params.get("mode") == "home":
         try:
             home = aistation_home_url(endpoints.get("compute") or settings.effective_aistation_base)
@@ -476,8 +475,8 @@ async def prepare_platform_sso(
             status_code=401,
             data={"login_url": "/login"},
         )
-    await release_readonly_session(db)
     endpoints = await resolve_runtime_endpoints(db, settings)
+    await release_readonly_session(db)
     try:
         target = await build_platform_authorization_url(platform, auth.person, settings, endpoints)
     except PlatformSSOError as exc:

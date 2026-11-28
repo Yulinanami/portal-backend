@@ -22,8 +22,6 @@ from portal.db.models import (
     UserPlatformCredential,
 )
 
-DEMO_ISSUER = "urn:portal:local-demo"
-
 
 def clean_email(value: str | None) -> str:
     text = str(value or "").strip()
@@ -43,8 +41,6 @@ def compute_identity_state(
     primary = ext[0]
     if not primary.issuer or not primary.subject:
         return "unbound", primary.issuer, primary.subject
-    if primary.issuer == DEMO_ISSUER:
-        return "demo", primary.issuer, primary.subject
     norm_expected = expected_issuer.strip().rstrip("/")
     if norm_expected and primary.issuer.strip().rstrip("/") != norm_expected:
         return "stale", primary.issuer, primary.subject
@@ -59,17 +55,15 @@ def serialize_person(
     identities: Sequence[UserAuthIdentity] = (),
     expected_issuer: str = "",
 ) -> dict[str, Any]:
-    """构造与前端及历史接口完全对齐的 person 字典。"""
-    state, issuer, subject = compute_identity_state(identities, expected_issuer)
+    """构造与前端契约对齐的 person 字典。"""
+    state, _, _ = compute_identity_state(identities, expected_issuer)
     identity_labels = {
-        "demo": "演示身份",
         "stale": "旧身份（需重绑）",
         "current": "院统一认证",
         "unbound": "未绑定",
     }
-    person_id = str(subject) if (issuer == DEMO_ISSUER and subject) else str(user.id)
     return {
-        "id": person_id,
+        "id": str(user.id),
         "user_id": str(user.id),
         "code": user.employee_no or "",
         "name": user.name,
@@ -142,7 +136,7 @@ async def authenticate_local_admin(
     username: str,
     password: str,
 ) -> User | None:
-    """严格隔离仅查询 local_password 身份记录，核验后自动将旧 PBKDF2 静默升级至 Argon2。"""
+    """严格隔离仅查询 local_password 身份记录，核验 Argon2id 密码并按需更新哈希参数。"""
     uname = username.strip()
     if not uname or not password:
         return None

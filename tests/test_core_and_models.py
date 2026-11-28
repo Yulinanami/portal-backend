@@ -1,9 +1,7 @@
-"""Step 2 验收测试：配置校验、加解密/旧密码兼容、Redis、18张表与 Alembic/Bootstrap。"""
+"""Step 2 验收测试：配置校验、加解密/Argon2id、Redis、18张表与 Alembic/Bootstrap。"""
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -44,32 +42,20 @@ def test_prod_settings_rejects_default_secret(monkeypatch: pytest.MonkeyPatch) -
         Settings(_env_file=None)
 
 
-def test_token_cipher_and_legacy_pbkdf2_upgrade() -> None:
+def test_token_cipher_and_argon2_password_hash() -> None:
     cipher = TokenCipher("strong-key-for-fernet-derivation-12345")
     encrypted = cipher.encrypt_text("newapi-secret-token")
     assert encrypted != "newapi-secret-token"
     assert cipher.decrypt_text(encrypted) == "newapi-secret-token"
 
-    salt = b"0123456789abcdef"
-    derived = hashlib.pbkdf2_hmac("sha256", b"OldAdminPass!", salt, 260_000)
-    legacy_hash = (
-        f"pbkdf2_sha256$260000$"
-        f"{base64.urlsafe_b64encode(salt).decode('ascii')}$"
-        f"{base64.urlsafe_b64encode(derived).decode('ascii')}"
-    )
-
-    bad_ok, bad_up = verify_and_update_password("wrong", legacy_hash)
-    assert bad_ok is False and bad_up is None
-
-    ok, upgraded = verify_and_update_password("OldAdminPass!", legacy_hash)
-    assert ok is True
-    assert upgraded is not None and upgraded.startswith("$argon2")
-
-    ok2, upgraded2 = verify_and_update_password("OldAdminPass!", upgraded)
-    assert ok2 is True and upgraded2 is None
-
     fresh = hash_password("NewStrongPass!")
     assert fresh.startswith("$argon2")
+
+    bad_ok, bad_up = verify_and_update_password("wrong", fresh)
+    assert bad_ok is False and bad_up is None
+
+    ok, upgraded = verify_and_update_password("NewStrongPass!", fresh)
+    assert ok is True and upgraded is None
 
 
 async def test_redis_helper_atomic_state_lock_and_breaker(fake_redis: RedisHelper) -> None:
@@ -108,7 +94,6 @@ async def test_identity_isolation_and_constraints(db_session: AsyncSession) -> N
     db_session.add(u1)
     await db_session.flush()
 
-        bound_origin="https://llm.ai.izaas.cn",
     ident = UserAuthIdentity(
         user_id=u1.id,
         auth_type="oidc",
@@ -123,6 +108,7 @@ async def test_identity_isolation_and_constraints(db_session: AsyncSession) -> N
         user_id=u1.id,
         platform_code="newapi",
         bound_employee_no="E001",
+        bound_origin="https://llm.ai.izaas.cn",
         encrypted_secret="enc-val",
     )
     db_session.add(cred)
