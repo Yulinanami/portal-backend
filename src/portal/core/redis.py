@@ -127,8 +127,7 @@ class RedisHelper:
         open_key = f"portal:breaker:{system}:open"
         try:
             count = int(await self.client.incr(fail_key))
-            if count == 1:
-                await self.client.expire(fail_key, window_seconds)
+            await self.client.expire(fail_key, window_seconds, nx=True)
             if count >= threshold:
                 await self.client.set(open_key, "1", ex=open_seconds)
                 return True

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from portal.core.config import get_settings
+from portal.core.config import get_settings, normalize_origin
 
 
 def safe_return_to(value: str | None, default: str = "/") -> str:
@@ -26,24 +25,31 @@ def _self_origins(request: Request) -> set[str]:
     if not host:
         return set()
     proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip() or request.url.scheme
-    return {f"{proto}://{host}", f"{request.url.scheme}://{host}"}
+    return {
+        origin
+        for candidate in (f"{proto}://{host}", f"{request.url.scheme}://{host}")
+        if (origin := normalize_origin(candidate))
+    }
 
 
 def check_origin(request: Request) -> None:
     """写请求强制校验 Origin/Referer；生产环境两者均缺时直接拒绝。"""
     settings = get_settings()
-    allowed = {o.rstrip("/") for o in settings.allowed_origin_list} | _self_origins(request)
+    allowed = {
+        norm for raw in settings.allowed_origin_list if (norm := normalize_origin(raw))
+    } | _self_origins(request)
 
-    origin = request.headers.get("origin")
-    if origin:
-        if origin.rstrip("/") not in allowed:
+    origin_header = request.headers.get("origin")
+    if origin_header:
+        norm_origin = normalize_origin(origin_header)
+        if not norm_origin or norm_origin not in allowed:
             raise HTTPException(403, "请求来源不被允许。")
         return
 
     referer = request.headers.get("referer")
     if referer:
-        parts = urlsplit(referer)
-        if parts.scheme and parts.netloc and f"{parts.scheme}://{parts.netloc}" in allowed:
+        norm_referer = normalize_origin(referer)
+        if norm_referer and norm_referer in allowed:
             return
         raise HTTPException(403, "请求来源不被允许。")
 

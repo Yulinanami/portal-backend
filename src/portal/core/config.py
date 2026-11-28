@@ -7,11 +7,12 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 DEFAULT_INSECURE_SECRET = "replace-with-strong-random-secret-key-at-least-32-chars"
 
@@ -183,13 +184,15 @@ class Settings(BaseSettings):
     def async_database_url(self) -> str:
         if self.database_url.strip():
             return self.database_url.strip()
-        user = quote_plus(self.mysql_user)
-        pwd = quote_plus(self.mysql_password)
-        db = quote_plus(self.mysql_database)
-        return (
-            f"mysql+asyncmy://{user}:{pwd}@{self.mysql_host}:{self.mysql_port}/{db}"
-            "?charset=utf8mb4"
-        )
+        return URL.create(
+            drivername="mysql+asyncmy",
+            username=self.mysql_user,
+            password=self.mysql_password,
+            host=self.mysql_host,
+            port=self.mysql_port,
+            database=self.mysql_database,
+            query={"charset": "utf8mb4"},
+        ).render_as_string(hide_password=False)
 
     @property
     def allowed_origin_list(self) -> list[str]:
