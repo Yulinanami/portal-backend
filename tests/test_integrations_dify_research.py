@@ -840,3 +840,63 @@ async def test_db_session_released_before_external_upstream_http_call(
         )
         assert res["state"] == "ready"
         assert in_tx_during_http and all(v is False for v in in_tx_during_http)
+
+
+async def test_dify_url_merge_and_origin_normalization(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 Dify 改用 httpx.URL 拼参及 normalize_origin 默认端口同源归一化。"""
+    from portal.integrations.dify.service import DifyConsoleSessionClient
+
+    _, _, cfg, redis_helper = portal_client
+    seen_urls: list[str] = []
+
+    async def fake_async_http_request(**kwargs: Any) -> httpx.Response:
+        url = str(kwargs["url"])
+        seen_urls.append(url)
+        req = httpx.Request(str(kwargs["method"]), url)
+        if "/session" in url:
+            return httpx.Response(
+                200,
+                json={"data": {"access_token": "tok", "csrf_token": "csrf"}},
+                request=req,
+            )
+        if url.endswith("/ticket"):
+            return httpx.Response(
+                200,
+                json={"data": {"url": "https://dify.ai.izaas.cn:443/callback?ticket=1"}},
+                request=req,
+            )
+        return httpx.Response(
+            302,
+            headers=[("set-cookie", "csrf_token=bridge-csrf; Path=/")],
+            request=req,
+        )
+
+    monkeypatch.setattr(
+        "portal.integrations.dify.service.async_http_request",
+        fake_async_http_request,
+    )
+    dify_client = DifyConsoleSessionClient(
+        base_url="https://dify.ai.izaas.cn",
+        settings=cfg,
+        redis_helper=redis_helper,
+    )
+    sess = await dify_client._login_via_session_endpoint(
+        endpoint="https://dify.ai.izaas.cn/session?env=prod",
+        secret="s",
+        service=True,
+    )
+    assert sess["csrf"] == "csrf"
+    assert seen_urls[-1].count("?") == 1
+    qs = parse_qs(urlsplit(seen_urls[-1]).query)
+    assert qs == {"env": ["prod"], "service": ["1"]}
+
+    bridge_sess = await dify_client._login_via_bridge(
+        bridge="https://dify.ai.izaas.cn/bridge",
+        secret="s",
+        payload={"service": True},
+        label="测试桥",
+    )
+    assert bridge_sess["csrf"] == "bridge-csrf"

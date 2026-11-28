@@ -405,3 +405,92 @@ async def test_platform_sso_launch_and_aliases(
     r_dify_prepare = await client.get("/sso/dify/prepare")
     assert r_dify_prepare.status_code == 200
     assert r_dify_prepare.json()["data"]["authorization_url"] == "https://dify.test/sso/oidc"
+
+
+async def test_oidc_claims_registry_and_origin_normalization(
+    auth_client: tuple[httpx.AsyncClient, async_sessionmaker[AsyncSession], Settings],
+) -> None:
+    """验证 OIDC 改用 JWTClaimsRegistry 校验与 SSO 入口改用 normalize_origin。"""
+    from portal.auth.oidc import AsyncOIDCClient, OIDCError
+    from portal.auth.sso_platforms import _validate_start_entry
+
+    _, _, cfg = auth_client
+    jwks_doc, priv_pem = _rsa_jwk_and_private_pem()
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str.endswith("/.well-known/openid-configuration"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": "http://bridge.test:8801",
+                    "authorization_endpoint": "http://bridge.test:8801/authorize",
+                    "token_endpoint": "http://bridge.test:8801/token",
+                    "jwks_uri": "http://bridge.test:8801/jwks",
+                },
+            )
+        if url_str.endswith("/jwks"):
+            return httpx.Response(200, json=jwks_doc)
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as mock_http:
+        oidc = AsyncOIDCClient(cfg, RedisHelper(get_redis()), http_client=mock_http)
+        now = int(time.time())
+        key = RSAKey.import_key(priv_pem)
+        ok_token = jwt.encode(
+            {"alg": "RS256", "kid": "bridge-k1"},
+            {
+                "iss": "http://bridge.test:8801/",
+                "sub": "sub-1",
+                "aud": ["portal-client", "other-client"],
+                "azp": "portal-client",
+                "iat": now,
+                "exp": now + 300,
+                "nonce": "nc-1",
+                "person_code": "E300",
+            },
+            key,
+        )
+        claims = await oidc.verify_id_token(id_token=ok_token, nonce="nc-1")
+        assert claims["issuer"] == "http://bridge.test:8801"
+        assert claims["employee"] == "E300"
+
+        for bad_payload in (
+            {
+                "iss": "http://bridge.test:8801",
+                "sub": "sub-1",
+                "aud": "portal-client",
+                "iat": now,
+                "exp": now + 300,
+                "nonce": "wrong-nonce",
+            },
+            {
+                "iss": "http://bridge.test:8801",
+                "sub": "sub-1",
+                "aud": "other-client",
+                "iat": now,
+                "exp": now + 300,
+                "nonce": "nc-1",
+            },
+            {
+                "iss": "http://bridge.test:8801",
+                "sub": "sub-1",
+                "aud": ["portal-client", "other-client"],
+                "iat": now,
+                "exp": now + 300,
+                "nonce": "nc-1",
+            },
+        ):
+            bad_tok = jwt.encode({"alg": "RS256", "kid": "bridge-k1"}, bad_payload, key)
+            with pytest.raises(OIDCError):
+                await oidc.verify_id_token(id_token=bad_tok, nonce="nc-1")
+
+    assert (
+        _validate_start_entry(
+            "https://aist.test",
+            "https://aist.test:443/api/idam/v1/sso/login",
+            "算力平台",
+        )
+        == "https://aist.test:443/api/idam/v1/sso/login"
+    )
+

@@ -520,3 +520,18 @@ async def test_credential_origin_binding_blocks_old_token_and_disallowed_targets
     rebind_needed = await client.get("/api/v1/model/logs/export", headers=hdrs)
     assert rebind_needed.status_code == 403
     assert sent_hosts == []
+
+
+def test_newapi_simplecookie_session_extraction() -> None:
+    """验证 SimpleCookie 解析多段 Set-Cookie 中的 session。"""
+    from portal.integrations.newapi.service import _extract_session_cookie
+
+    resp = httpx.Response(
+        200,
+        headers=[
+            ("set-cookie", "theme=dark; Path=/"),
+            ("set-cookie", "session=abc-123; Path=/; HttpOnly"),
+        ],
+        request=httpx.Request("POST", "https://llm.ai.izaas.cn/api/user/login"),
+    )
+    assert _extract_session_cookie(resp) == "session=abc-123"

@@ -179,3 +179,63 @@ def test_alembic_initial_migration_applies_cleanly(tmp_path: Path) -> None:
             )
         }
     assert tables == set(Base.metadata.tables.keys())
+
+
+async def test_core_url_builder_origin_and_breaker_ttl(
+    fake_redis: RedisHelper,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException, Request
+
+    from portal.core.config import clear_settings_cache
+    from portal.core.security import check_origin
+
+    cfg = Settings(
+        _env_file=None,
+        app_env="test",
+        mysql_user="u@1",
+        mysql_password="p#:",
+        mysql_host="::1",
+        mysql_port=3306,
+        mysql_database="portal_v2",
+        allowed_origins="https://Portal.Test:443/, http://local.test:80",
+        trusted_proxies="127.0.0.1,10.0.0.0/8",
+    )
+    assert cfg.async_database_url == "mysql+asyncmy://u%401:p%23%3A@[::1]:3306/portal_v2?charset=utf8mb4"
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://portal.test")
+    clear_settings_cache()
+    try:
+        def _req(headers: list[tuple[bytes, bytes]]) -> Request:
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "scheme": "https",
+                "path": "/api/v1/test",
+                "headers": headers,
+                "query_string": b"",
+            }
+            return Request(scope)
+
+        # 默认端口与大小写应经 normalize_origin 规范化通过
+        check_origin(_req([(b"host", b"other.test"), (b"origin", b"https://Portal.Test:443")]))
+        check_origin(
+            _req([(b"host", b"other.test"), (b"referer", b"https://portal.test:443/v2.html?a=1")])
+        )
+        with pytest.raises(HTTPException) as bad_origin:
+            check_origin(_req([(b"host", b"other.test"), (b"origin", b"https://evil.test")]))
+        assert bad_origin.value.status_code == 403
+        with pytest.raises(HTTPException) as bad_ref:
+            check_origin(_req([(b"host", b"other.test"), (b"referer", b"javascript:alert(1)")]))
+        assert bad_ref.value.status_code == 403
+    finally:
+        clear_settings_cache()
+
+    # 即使故障计数键意外缺少 TTL，后续 record_upstream_failure 也应通过 nx=True 自动补齐
+    await fake_redis.client.set("portal:breaker:demo:fails", "2")
+    assert await fake_redis.client.ttl("portal:breaker:demo:fails") == -1
+    opened = await fake_redis.record_upstream_failure("demo", threshold=5, window_seconds=30)
+    assert opened is False
+    ttl = await fake_redis.client.ttl("portal:breaker:demo:fails")
+    assert 0 < ttl <= 30

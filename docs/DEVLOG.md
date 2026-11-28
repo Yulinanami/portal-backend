@@ -348,6 +348,16 @@
 - **验证结果**：核对全文（共 161 行）不存在中文双引号 `U+201C` / `U+201D`、`不是……而是……` 句式及表格句末标点，5 处文档索引链接目标全部存在，`../portal-project` 保持只读未改动。
 - **遗留与下一步**：无。
 
+### `2026-11-29` — Step 32：`auth`、`core`、`db` 与 `integrations` 已有轮子复用改造
+- **完成项**：
+  1. [auth/oidc.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/oidc.py) 的 `verify_id_token` 改用 `joserfc.jwt.JWTClaimsRegistry` 原生校验 `iss`、`aud` 与 `nonce`；[auth/sso_platforms.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/sso_platforms.py) 复用 `core.config.normalize_origin` 替代手写同源比对；[auth/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/service.py) 的 `load_user_bundle` 改用单条 `outerjoin` 配合 `selectinload(User.identities)`；[auth/router.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/router.py) 的 `admin_login_post` 改用 FastAPI `Form`/`Cookie` 绑定与 Redis `expire(..., nx=True)`。
+  2. [core/config.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/config.py) 的 `async_database_url` 改用 `sqlalchemy.engine.URL.create`；[core/security.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/security.py) 复用 `core.config.normalize_origin`；[core/redis.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/redis.py) 的 `record_upstream_failure` 改用 `expire(..., nx=True)`；[db/base.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/db/base.py) 移除全仓无引用的 `ci_varchar`。
+  3. [newapi/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/newapi/service.py) 的 `_extract_session_cookie` 改用标准库 `http.cookies.SimpleCookie`；[dify/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/dify/service.py) 改用 `httpx.URL.copy_merge_params` 拼参、复用 `normalize_origin` 验源并移除 `_slice_agents_list` 中多余的重复 `parse_page_args` 调用。
+  4. [test_auth.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_auth.py)、[test_core_and_models.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_core_and_models.py)、[test_integrations_newapi.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_integrations_newapi.py) 与 [test_integrations_dify_research.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_integrations_dify_research.py) 补充对应回归测试。
+- **配置/迁移/接口变更**：无表结构、环境变量、Redis 键空间与 HTTP 契约变更；未新增抽象文件，`integrations/base.py` 与 `auth/msso.py` 保持未改动。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 35 passed（耗时 26.51s）；确认 `../portal-project` 与 `aistation` / `datahub` / `research` / 集成路由文件未改动。
+- **遗留与下一步**：按需继续按同一严格标准排查 [src/portal/modules](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules)。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
