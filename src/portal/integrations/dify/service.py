@@ -119,6 +119,7 @@ async def _load_personal_console_cred(
     bound = normalize_origin(row.bound_origin)
     if not expected_origin or not bound or bound != expected_origin:
         return None
+    try:
         payload = cipher.decrypt_json(row.encrypted_secret)
     except ValueError:
         return None
@@ -204,7 +205,6 @@ class DifyConsoleSessionClient:
         }
         return {"cookies": cookies, "csrf": data["csrf_token"]}
 
-    async def _login_via_bridge(
     def _assert_allowed_base(self) -> str:
         return assert_allowed_credential_origin(
             self.base,
@@ -214,6 +214,7 @@ class DifyConsoleSessionClient:
             status_code=503,
         )
 
+    async def _login_via_bridge(
         self,
         *,
         bridge: str,
@@ -221,8 +222,8 @@ class DifyConsoleSessionClient:
         payload: dict[str, Any],
         label: str,
     ) -> dict[str, Any]:
-        bridge_clean = bridge.strip().rstrip("/")
         self._assert_allowed_base()
+        bridge_clean = bridge.strip().rstrip("/")
         try:
             ticket_resp = await async_http_request(
                 method="POST",
@@ -264,8 +265,8 @@ class DifyConsoleSessionClient:
         return {"cookies": cookies, "csrf": csrf}
 
     async def _login_via_password(self, email: str, password: str) -> dict[str, Any]:
-        payload = {
         self._assert_allowed_base()
+        payload = {
             "email": email.strip(),
             "password": base64.b64encode(password.encode("utf-8")).decode("ascii"),
             "remember_me": True,
@@ -375,8 +376,8 @@ class DifyConsoleSessionClient:
     ) -> dict[str, Any]:
         """解析当前门户用户的 Dify 个人会话（严禁回退工作区共享服务账号）。"""
         s = self.settings
-        emp = (user.employee_no or "").strip()
         target_origin = self._assert_allowed_base()
+        emp = (user.employee_no or "").strip()
         personal_cred = await _load_personal_console_cred(
             db,
             user_id=user.id,
@@ -446,8 +447,8 @@ class DifyConsoleSessionClient:
         retry: bool = True,
     ) -> Any:
         """发起控制台 API 请求；遇到 401 最多重登并重试一次（修复 F18）。"""
-        if personal_user is not None:
         self._assert_allowed_base()
+        if personal_user is not None:
             assert db is not None
             sess = await self.personal_session(db=db, user=personal_user, refresh=not retry)
         else:
@@ -566,6 +567,7 @@ async def build_dify_client(
     bypass_cache: bool = False,
 ) -> DifyConsoleSessionClient:
     endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
     return DifyConsoleSessionClient(
         base_url=endpoints.get("agent") or settings.dify_base,
         settings=settings,
@@ -760,11 +762,6 @@ async def fetch_workspace_snapshot(
         fetcher=_fetch,
     )
     return cached
-
-
-async def _invalidate_workspace_cache(client: DifyConsoleSessionClient) -> None:
-    key = client.cache.build_key("dify", "platform", "/console/snapshot", {"base": client.base})
-    await client.redis.delete(key)
 
 
 async def register_agent_targets(
@@ -1182,20 +1179,11 @@ async def update_personal_favorite(
     )
     if ref is None:
         raise HTTPException(404, "该应用不可收藏。")
+    external_id = str(ref.external_id)
 
     client = await build_dify_client(
-        session, settings=settings, redis_helper=redis_helper, bypass_cache=True
+        session, settings=settings, redis_helper=redis_helper, bypass_cache=False
     )
-    # 先校验目标应用对当前用户可见或已在个人收藏中。
-    visible_hit = False
-    try:
-        snapshot = await fetch_workspace_snapshot(client)
-        visible_hit = any(
-            str(a.get("id")) == ref.external_id for a in (snapshot.get("apps") or [])
-        )
-    except HTTPException:
-        visible_hit = False
-
     starred_rows = await _paginate_console_rows(
         client,
         "/console/api/apps/starred",
@@ -1203,19 +1191,44 @@ async def update_personal_favorite(
         personal_user=user,
         label="Dify 收藏列表",
     )
-    currently_starred = any(str(row.get("id")) == ref.external_id for row in starred_rows)
-    if not visible_hit and not currently_starred:
+    currently_starred = any(str(row.get("id")) == external_id for row in starred_rows)
+
+    # 先校验目标应用对当前用户可见或已在个人收藏中，绝不触发整库快照重建。
+    visible_hit = currently_starred
+    if not visible_hit:
+        snap_key = client.cache.build_key(
+            "dify", "platform", "/console/snapshot", {"base": client.base}
+        )
+        try:
+            cached_snap = await redis_helper.get_json(snap_key)
+        except Exception:
+            cached_snap = None
+        if isinstance(cached_snap, dict):
+            visible_hit = any(
+                isinstance(a, dict) and str(a.get("id")) == external_id
+                for a in (cached_snap.get("apps") or [])
+            )
+    if not visible_hit:
+        try:
+            detail = await client.console_request(
+                method="GET",
+                path=f"/console/api/apps/{quote(external_id, safe='')}",
+            )
+            visible_hit = isinstance(detail, dict) and str(detail.get("id") or "") == external_id
+        except HTTPException:
+            visible_hit = False
+
+    if not visible_hit:
         raise HTTPException(403, "应用不存在或当前用户不可访问。")
 
     if currently_starred != starred:
         await client.console_request(
             method="POST" if starred else "DELETE",
-            path=f"/console/api/apps/{quote(ref.external_id, safe='')}/star",
+            path=f"/console/api/apps/{quote(external_id, safe='')}/star",
             json_body={"starred": True} if starred else None,
             db=session,
             personal_user=user,
         )
-        await _invalidate_workspace_cache(client)
 
     await write_audit_log(
         session,
@@ -1223,7 +1236,7 @@ async def update_personal_favorite(
         actor_name=user.name,
         action="favorites.add" if starred else "favorites.remove",
         object_type="agent",
-        object_id=ref.external_id,
+        object_id=external_id,
         result="success",
         request_id=request_id,
         ip=client_ip,

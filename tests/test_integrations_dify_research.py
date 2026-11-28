@@ -674,6 +674,117 @@ async def test_dify_partial_sub_errors_and_failed_snapshot_model_ready(
     assert snap_fail.json()["data"]["apps"]["state"] == "failed"
 
 
+async def test_dify_favorite_does_not_rebuild_or_invalidate_workspace_snapshot(
+    portal_client: PortalClientTuple,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """修改个人收藏不得触发工作区快照重建，也不得删除工作区共享快照。"""
+    from portal.db.models import ExternalAppRef
+    from portal.integrations.base import ScopedUpstreamCache
+
+    client, factory, cfg, redis_helper = portal_client
+    cfg.dify_session_endpoint = "http://bridge.local/dify/session"
+    cfg.dify_session_secret = "sess-secret"
+
+    async with factory() as s:
+        user = User(employee_no="EMP-FAV", name="收藏测试员", role_code="member", status="active")
+        ref = ExternalAppRef(platform_code="dify", external_id="app-1")
+        s.add_all([user, ref])
+        await s.commit()
+        ref_id = ref.id
+
+    # 预热工作区共享快照缓存
+    snap_key = ScopedUpstreamCache.build_key(
+        "dify", "platform", "/console/snapshot", {"base": cfg.dify_base}
+    )
+    await redis_helper.set_json(
+        snap_key,
+        {
+            "workspace": {"id": "ws-1", "name": "ZAAS", "role": "owner"},
+            "apps": [
+                {
+                    "id": "app-1",
+                    "name": "应用一",
+                    "mode": "chat",
+                    "enable_site": True,
+                    "published": True,
+                    "app_url": f"{cfg.dify_base}/chat/abc",
+                    "is_starred": False,
+                }
+            ],
+            "datasets": [],
+            "conversations": [],
+            "workflow_runs": [],
+            "model_ready": True,
+        },
+        ttl_seconds=60,
+    )
+
+    starred: set[str] = set()
+    called_paths: list[str] = []
+    orig_request = httpx.AsyncClient.request
+
+    async def fake_request(
+        _self: httpx.AsyncClient,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        parsed = urlsplit(str(url))
+        if parsed.netloc in ("", "portal.test"):
+            return await orig_request(_self, method, url, **kwargs)
+        called_paths.append(parsed.path)
+        req = httpx.Request(method, str(url))
+        if parsed.path == "/dify/session":
+            return httpx.Response(
+                200,
+                json={"data": {"access_token": "u-jwt", "csrf_token": "u-csrf"}},
+                request=req,
+            )
+        if parsed.path == "/console/api/apps/starred":
+            rows = [{"id": aid, "name": "应用一", "mode": "chat"} for aid in sorted(starred)]
+            return httpx.Response(
+                200,
+                json={"data": rows, "has_more": False, "total": len(rows)},
+                request=req,
+            )
+        if parsed.path == "/console/api/apps/app-1/star":
+            if method == "POST":
+                starred.add("app-1")
+            else:
+                starred.discard("app-1")
+            return httpx.Response(200, json={"result": "success"}, request=req)
+        if parsed.path == "/console/api/apps/app-1":
+            return httpx.Response(
+                200,
+                json={"id": "app-1", "name": "应用一", "mode": "chat", "enable_site": True},
+                request=req,
+            )
+        raise AssertionError(f"Should not trigger workspace rebuild URL: {method} {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
+    hdrs = await login_as(client, redis_helper, cfg, user)
+
+    # 1. 热缓存场景：直接命中共享快照判定可见，不重建快照也不清快照，返回项保留补全的 app_url
+    put_warm = await client.put(f"/api/v1/favorites/{ref_id}", headers=hdrs)
+    assert put_warm.status_code == 200
+    assert await redis_helper.get_json(snap_key) is not None
+    items = put_warm.json()["data"]["items"]
+    assert len(items) == 1 and items[0]["app_url"] == f"{cfg.dify_base}/chat/abc"
+    assert "/console/api/workspaces/current/summary" not in called_paths
+    assert "/console/api/datasets" not in called_paths
+
+    # 2. 冷缓存场景：删除快照后再次收藏，只调用单应用详情接口，不触发整库快照重建
+    starred.clear()
+    await redis_helper.delete(snap_key)
+    called_paths.clear()
+    put_cold = await client.put(f"/api/v1/favorites/{ref_id}", headers=hdrs)
+    assert put_cold.status_code == 200
+    assert "/console/api/apps/app-1" in called_paths
+    assert "/console/api/workspaces/current/summary" not in called_paths
+    assert "/console/api/datasets" not in called_paths
+
+
 async def test_db_session_released_before_external_upstream_http_call(
     portal_client: PortalClientTuple,
     monkeypatch: pytest.MonkeyPatch,
