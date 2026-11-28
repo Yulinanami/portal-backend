@@ -57,7 +57,7 @@ async def import_documents(
     res = await import_documents_library(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         expected_header_rev=expected,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
@@ -103,7 +103,7 @@ async def create_document(
     saved = await save_single_document(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
     )
@@ -122,7 +122,7 @@ async def update_document(
     saved = await save_single_document(
         db,
         actor=auth.user,
-        data=payload.model_dump(),
+        payload=payload,
         request_id=current_request_id(),
         client_ip=auth.client_ip,
         expected_version=expected,
