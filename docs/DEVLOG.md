@@ -358,6 +358,17 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 35 passed（耗时 26.51s）；确认 `../portal-project` 与 `aistation` / `datahub` / `research` / 集成路由文件未改动。
 - **遗留与下一步**：按需继续按同一严格标准排查 [src/portal/modules](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules)。
 
+### `2026-11-29` — Step 33：`modules` 全业务模块已有轮子复用排查与改造
+- **完成项**：
+  1. [about](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/about/schemas.py) 改用 Pydantic `AboutIn` 校验非空与字符上限；[config](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/config/schemas.py) 改用 `EndpointsIn` / `PortalUrlsIn` 嵌套模型与字段校验器替代 `save_admin_settings` 手写字典及 `validate_http_endpoint`；[documents](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/documents/schemas.py) 改用 `DocumentIn` / `DocumentImportIn` 替代 `validate_document_payload` 与导入循环检查，保留已有文档不可变元信息。
+  2. [news/schemas.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/news/schemas.py) 与 [news/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/news/service.py) 改用 `NewsArticleIn` / `NewsCategoryIn` 校验、`datetime.fromisoformat` + `CST` 与 `.icontains(q, autoescape=True)`。
+  3. [personal/schemas.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/personal/schemas.py) 与 [personal/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/personal/service.py) 改用 `ReadAllIn` 校验 ID 列表、`parse_page_args(..., default_size=100, max_size=200)` 与 `.icontains(q, autoescape=True)`。
+  4. [users/schemas.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/users/schemas.py) 与 [users/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/users/service.py) 改用 `PersonIn`（含 `email-validator` 与模型联动校验）替代 `save_person` 手写校验，并以 `selectinload(User.identities)` 替代 `list_people` 手写二次查询。
+  5. 确认 [modules/web](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/modules/web)、[cli.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/cli.py)、[main.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/main.py) 与 [alembic](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/alembic) 无需改造；在 [test_users_config.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_users_config.py)、[test_news_about_docs.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_news_about_docs.py) 与 [test_personal_web.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_personal_web.py) 补充对应回归用例。
+- **配置/迁移/接口变更**：无表结构、环境变量、Redis 键空间与响应封套变更；`about` / `documents` / `news` / `users` 原在 service 手写抛 400 的入参格式错误现由 FastAPI + Pydantic 统一按 `RequestValidationError` 返回 422。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -v` 38 passed（耗时 40.35s）；确认 `web` / `cli.py` / `main.py` / `alembic` 与 `../portal-project` 未改动。
+- **遗留与下一步**：全仓源码与迁移脚本已逐文件排查完毕。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

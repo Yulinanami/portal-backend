@@ -125,3 +125,50 @@ async def test_web_host_bootstrap_dotfiles_and_healthz(
     assert home.status_code == 200
     assert "window.PORTAL_AUTH_USER=" in home.text
     assert "DEMO-001" not in home.text
+
+
+async def test_personal_read_all_validation_and_logs_icontains(
+    portal_client: PortalClientTuple,
+) -> None:
+    """验证 ReadAllIn ID 格式校验、操作日志 parse_page_args 上限与 icontains 转义。"""
+    client, factory, cfg, redis_helper = portal_client
+    async with factory() as s:
+        admin = User(employee_no="AD2", name="日志核查员", role_code="admin", status="active")
+        s.add(admin)
+        await s.flush()
+        s.add(
+            AuditLog(
+                actor_user_id=admin.id,
+                actor_name=admin.name,
+                action="news.create",
+                object_type="news",
+                object_id="10",
+                result="success",
+                request_id="req-log-1",
+                ip="10.0.0.3",
+                detail={"k": 1},
+            )
+        )
+        await s.commit()
+
+    headers = await login_as(client, redis_helper, cfg, admin)
+    bad_ids = await client.post(
+        "/api/v1/messages/read-all",
+        headers=headers,
+        json={"notification_ids": ["abc"]},
+    )
+    assert bad_ids.status_code == 422
+
+    too_large = await client.get(
+        "/api/v1/operation-logs", params={"page_size": 201}, headers=headers
+    )
+    assert too_large.status_code == 400
+
+    pct = await client.get("/api/v1/operation-logs", params={"q": "%"}, headers=headers)
+    assert pct.status_code == 200
+    assert pct.json()["data"]["total"] == 0
+
+    hit = await client.get("/api/v1/operation-logs", params={"q": "news.create"}, headers=headers)
+    assert hit.status_code == 200
+    assert hit.json()["data"]["total"] == 1
+

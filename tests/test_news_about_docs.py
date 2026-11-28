@@ -322,3 +322,74 @@ async def test_about_and_documents_immutability_and_export_import(
     )
     assert imp.status_code == 200
     assert imp.json()["data"]["documents"][0]["markdown"] == "# v3 导入恢复"
+
+
+async def test_news_fromisoformat_icontains_and_import_validation(
+    portal_client: PortalClientTuple,
+) -> None:
+    """验证新闻 fromisoformat、icontains 通配符转义与 DocumentImportIn 去重校验。"""
+    import pytest
+    from fastapi import HTTPException
+
+    from portal.modules.news.service import parse_cst_time
+
+    assert parse_cst_time("2026-05-01") == datetime(2026, 4, 30, 16, 0)
+    assert parse_cst_time("2026-05-01 12:30") == datetime(2026, 5, 1, 4, 30)
+    assert parse_cst_time("2026-05-01T12:30:45") == datetime(2026, 5, 1, 4, 30, 45)
+    assert parse_cst_time("2026-05-01T12:30:45+08:00") == datetime(2026, 5, 1, 4, 30, 45)
+    with pytest.raises(HTTPException) as bad_time:
+        parse_cst_time("2026/05/01")
+    assert bad_time.value.status_code == 400
+
+    client, factory, cfg, redis_helper = portal_client
+    async with factory() as s:
+        admin = User(employee_no="N02", name="新闻检索员", role_code="admin", status="active")
+        s.add(admin)
+        await s.commit()
+    headers = await login_as(client, redis_helper, cfg, admin)
+
+    created = await client.post(
+        "/api/v1/admin/news",
+        headers=headers,
+        json={
+            "title": "秋粮遥感监测快讯",
+            "category_code": "news",
+            "body_markdown": "正文示例内容",
+            "status": "draft",
+        },
+    )
+    assert created.status_code == 200
+
+    pct = await client.get("/api/v1/admin/news", params={"q": "%"}, headers=headers)
+    assert pct.status_code == 200
+    assert pct.json()["data"]["total"] == 0
+
+    hit = await client.get("/api/v1/admin/news", params={"q": "遥感监测"}, headers=headers)
+    assert hit.status_code == 200
+    assert hit.json()["data"]["total"] == 1
+
+    dup_import = await client.post(
+        "/api/v1/admin/documents/import",
+        headers={**headers, "If-Match": '"1"'},
+        json={
+            "schema_version": 1,
+            "documents": [
+                {
+                    "id": "dup-doc",
+                    "module": "compute",
+                    "title": "文档一",
+                    "kind": "操作指南",
+                    "markdown": "# a",
+                },
+                {
+                    "id": "dup-doc",
+                    "module": "compute",
+                    "title": "文档二",
+                    "kind": "操作指南",
+                    "markdown": "# b",
+                },
+            ],
+        },
+    )
+    assert dup_import.status_code == 422
+

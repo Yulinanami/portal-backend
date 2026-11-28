@@ -375,3 +375,73 @@ async def test_runtime_oidc_issuer_switch_aligns_people_unbind_and_admin_guard(
         },
     )
     assert demote_old.status_code == 200
+
+
+async def test_config_and_person_pydantic_validation(
+    portal_client: PortalClientTuple,
+) -> None:
+    """验证 SettingsIn 嵌套校验与 PersonIn 字段/邮箱/联动校验由 Pydantic 接管。"""
+    client, factory, cfg, redis_helper = portal_client
+    async with factory() as s:
+        admin = User(employee_no="V01", name="校验员", role_code="admin", status="active")
+        s.add(admin)
+        await s.commit()
+    headers = await login_as(client, redis_helper, cfg, admin)
+
+    # SettingsIn 缺键或非法地址均返回 422
+    bad_missing = await client.put(
+        "/api/v1/admin/settings",
+        headers={**headers, "If-Match": '"1"'},
+        json={
+            "endpoints": {"model": "https://a.test"},
+            "urls": {"assistant": "https://b.test", "data": ""},
+        },
+    )
+    assert bad_missing.status_code == 422
+
+    bad_url = await client.put(
+        "/api/v1/admin/settings",
+        headers={**headers, "If-Match": '"1"'},
+        json={
+            "endpoints": {
+                "model": "ftp://bad.test",
+                "agent": "",
+                "compute": "",
+                "bridge": "",
+            },
+            "urls": {"assistant": "", "data": ""},
+        },
+    )
+    assert bad_url.status_code == 422
+
+    # PersonIn 缺部门填课题组、非法邮箱均返回 422；超级管理员仍由业务层返回 403
+    bad_group = await client.post(
+        "/api/v1/admin/people",
+        headers=headers,
+        json={
+            "code": "V100",
+            "name": "测试人",
+            "email": "",
+            "department": "",
+            "group": "表型组",
+            "role": "科研人员",
+            "status": "启用",
+        },
+    )
+    assert bad_group.status_code == 422
+
+    bad_email = await client.post(
+        "/api/v1/admin/people",
+        headers=headers,
+        json={
+            "code": "V100",
+            "name": "测试人",
+            "email": "not-an-email",
+            "department": "作物所",
+            "group": "",
+            "role": "科研人员",
+            "status": "启用",
+        },
+    )
+    assert bad_email.status_code == 422
+
