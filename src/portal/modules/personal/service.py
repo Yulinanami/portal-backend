@@ -142,12 +142,6 @@ async def mark_messages_read(
     client_ip: str,
 ) -> list[dict[str, Any]]:
     now = utcnow_naive()
-    if notification_ids is not None:
-        if len(notification_ids) > 1000 or not all(
-            isinstance(item, str) and item.isdecimal() for item in notification_ids
-        ):
-            raise HTTPException(422, "消息 ID 格式不正确。")
-
     target_ids: list[int] | None = None
     if notification_ids:
         target_ids = sorted({int(x) for x in notification_ids})
@@ -223,8 +217,7 @@ async def query_operation_logs(
     page: int = 1,
     page_size: int = 100,
 ) -> dict[str, Any]:
-    if page < 1 or not (1 <= page_size <= 200):
-        raise HTTPException(400, "分页参数超出范围。")
+    page, page_size = parse_page_args(page, page_size, default_size=100, max_size=200)
     if result_filter and result_filter not in ("success", "failed", "denied"):
         raise HTTPException(400, "结果筛选不正确。")
 
@@ -237,12 +230,11 @@ async def query_operation_logs(
     if result_filter:
         conds.append(AuditLog.result == result_filter)
     if q:
-        like = f"%{q}%"
         conds.append(
             or_(
-                AuditLog.actor_name.ilike(like),
-                AuditLog.action.ilike(like),
-                AuditLog.object_id.ilike(like),
+                AuditLog.actor_name.icontains(q, autoescape=True),
+                AuditLog.action.icontains(q, autoescape=True),
+                AuditLog.object_id.icontains(q, autoescape=True),
             )
         )
 
