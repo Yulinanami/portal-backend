@@ -17,6 +17,7 @@ from portal.auth.service import (
     load_user_bundle,
     serialize_person,
     write_audit_log,
+from portal.auth.sso_platforms import resolve_effective_issuer
 )
 from portal.core.config import Settings
 from portal.core.constants import ROLE_DESCRIPTIONS, ROLES
@@ -107,7 +108,7 @@ async def list_people(
         for ident in identities:
             ident_map.setdefault(ident.user_id, []).append(ident)
 
-    expected = settings.expected_issuer
+    expected = await resolve_effective_issuer(session, settings)
     items = [
         serialize_person(
             user,
@@ -154,9 +155,14 @@ async def _ensure_organization(
     return dept.id, grp.id
 
 
-async def _count_usable_admins(session: AsyncSession, settings: Settings) -> int:
-    """统计所有可登录的管理员（同时计入激活态 local_password 与 SSO/OIDC 管理员）。"""
-    issuer = settings.expected_issuer
+async def _count_usable_admins(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    exclude_user_id: int | None = None,
+) -> int:
+    """统计可登录管理员（含激活态 local_password 与当前生效身份源的 SSO/OIDC 管理员）。"""
+    issuer = await resolve_effective_issuer(session, settings)
     ext_cond = UserAuthIdentity.auth_type.in_(("oidc", "msso")) & UserAuthIdentity.subject.is_not(
         None
     ) & (UserAuthIdentity.issuer != DEMO_ISSUER)
@@ -168,7 +174,7 @@ async def _count_usable_admins(session: AsyncSession, settings: Settings) -> int
         & UserAuthIdentity.username.is_not(None)
         & UserAuthIdentity.password_hash.is_not(None)
     )
-    cnt = await session.scalar(
+    stmt = (
         select(func.count(func.distinct(User.id)))
         .join(UserAuthIdentity, UserAuthIdentity.user_id == User.id)
         .where(
@@ -176,6 +182,9 @@ async def _count_usable_admins(session: AsyncSession, settings: Settings) -> int
             User.status == "active",
             or_(ext_cond, local_cond),
         )
+    if exclude_user_id is not None:
+        stmt = stmt.where(User.id != exclude_user_id)
+    cnt = await session.scalar(stmt)
     )
     return int(cnt or 0)
 
@@ -237,8 +246,10 @@ async def save_person(
             and old.status == "active"
             and (role_code != "admin" or target_status != "active")
         ):
-            usable_admins = await _count_usable_admins(session, settings)
-            if usable_admins <= 1:
+            remaining_admins = await _count_usable_admins(
+                session, settings, exclude_user_id=old.id
+            )
+            if remaining_admins < 1:
                 raise HTTPException(422, "必须保留至少一名可登录的管理员。")
 
     dup = await session.scalar(select(User.id).where(User.employee_no == fields["code"]))
@@ -313,7 +324,8 @@ async def save_person(
     )
     await session.commit()
 
-    bundle = await load_user_bundle(session, saved_id, expected_issuer=settings.expected_issuer)
+    effective_issuer = await resolve_effective_issuer(session, settings)
+    bundle = await load_user_bundle(session, saved_id, expected_issuer=effective_issuer)
     assert bundle is not None
     return bundle[1]
 
@@ -351,7 +363,8 @@ async def unbind_person_identity(
             )
         ).all()
     )
-    state, issuer, _ = compute_identity_state(identities, settings.expected_issuer)
+    effective_issuer = await resolve_effective_issuer(session, settings)
+    state, issuer, _ = compute_identity_state(identities, effective_issuer)
     if state == "unbound":
         raise HTTPException(409, "该人员尚未绑定登录身份。")
     if state not in ("demo", "stale"):
@@ -389,7 +402,7 @@ async def unbind_person_identity(
     )
     await session.commit()
 
-    bundle = await load_user_bundle(session, target.id, expected_issuer=settings.expected_issuer)
+    bundle = await load_user_bundle(session, target.id, expected_issuer=effective_issuer)
     assert bundle is not None
     return bundle[1]
 

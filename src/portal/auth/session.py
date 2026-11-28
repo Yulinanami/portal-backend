@@ -11,6 +11,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.auth.service import load_user_bundle
+from portal.auth.sso_platforms import resolve_effective_issuer
 from portal.core.config import Settings, get_settings
 from portal.core.crypto import sha256_hex
 from portal.core.db import get_db
@@ -83,10 +84,11 @@ async def _resolve_auth_context(
         raise HTTPException(401, "门户会话已达到最长有效期，请重新登录。")
 
     user_id = int(sess.get("user_id") or 0)
+    effective_issuer = await resolve_effective_issuer(db, settings)
     bundle = await load_user_bundle(
         db,
         user_id,
-        expected_issuer=settings.expected_issuer,
+        expected_issuer=effective_issuer,
     )
     if bundle is None:
         await redis_helper.delete(key)

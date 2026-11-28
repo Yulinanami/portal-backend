@@ -273,3 +273,105 @@ async def test_unbind_stale_identity_and_settings_cache_invalidation(
     plats = await client.get("/api/v1/platforms", headers=headers)
     assert plats.status_code == 200
     assert len(plats.json()["data"]["items"]) == 4
+
+
+async def test_runtime_oidc_issuer_switch_aligns_people_unbind_and_admin_guard(
+    portal_client: PortalClientTuple,
+) -> None:
+    """在线切换 OIDC 身份源后，人员视图、后台解绑与可登录管理员计数应使用同一生效身份源。"""
+    client, factory, cfg, redis_helper = portal_client
+    old_issuer = cfg.expected_issuer
+    new_issuer = "https://bridge-v2.izaas.cn"
+    cfg.allowed_credential_origins = f"bridge={new_issuer}"
+
+    async with factory() as s:
+        sadmin = User(employee_no="SA99", name="超管", role_code="super_admin", status="active")
+        adm_old = User(employee_no="AOLD", name="旧源管", role_code="admin", status="active")
+        adm_new = User(employee_no="ANEW", name="新源管", role_code="admin", status="active")
+        emp_old = User(employee_no="UOLD", name="旧源员", role_code="researcher", status="active")
+        s.add_all([sadmin, adm_old, adm_new, emp_old])
+        await s.flush()
+        s.add_all(
+            [
+                UserAuthIdentity(
+                    user_id=adm_old.id,
+                    auth_type="oidc",
+                    issuer=old_issuer,
+                    subject="sub-aold",
+                ),
+                UserAuthIdentity(
+                    user_id=adm_new.id,
+                    auth_type="oidc",
+                    issuer=new_issuer,
+                    subject="sub-anew",
+                ),
+                UserAuthIdentity(
+                    user_id=emp_old.id,
+                    auth_type="oidc",
+                    issuer=old_issuer,
+                    subject="sub-uold",
+                ),
+            ]
+        )
+        await s.commit()
+
+    sa_headers = await login_as(client, redis_helper, cfg, sadmin)
+    cur_settings = (await client.get("/api/v1/admin/settings", headers=sa_headers)).json()["data"]
+    ver = cur_settings["row_version"]
+    put_res = await client.put(
+        "/api/v1/admin/settings",
+        headers={**sa_headers, "If-Match": f'"{ver}"'},
+        json={
+            "endpoints": {**cur_settings["endpoints"], "bridge": new_issuer},
+            "urls": cur_settings["urls"],
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 1. 人员列表按新源 B 判定：旧源绑定显示 stale，新源绑定显示 current
+    people_resp = await client.get("/api/v1/admin/people?page_size=50", headers=sa_headers)
+    assert people_resp.status_code == 200
+    by_code = {row["code"]: row for row in people_resp.json()["data"]["items"]}
+    assert by_code["UOLD"]["identity_state"] == "stale"
+    assert by_code["AOLD"]["identity_state"] == "stale"
+    assert by_code["ANEW"]["identity_state"] == "current"
+
+    # 2. 管理员可直接通过后台解绑旧源用户（不再 400 死锁）
+    unbind_res = await client.post(
+        f"/api/v1/admin/people/{emp_old.id}/unbind",
+        headers={**sa_headers, "If-Match": '"1"'},
+    )
+    assert unbind_res.status_code == 200
+    assert unbind_res.json()["data"]["bound"] is False
+
+    # 3. 末位可登录管理员守卫按新源 B 计数：仅 ANEW 可登录，降级 ANEW 必须被 422 拦截
+    demote_new = await client.patch(
+        f"/api/v1/admin/people/{adm_new.id}",
+        headers={**sa_headers, "If-Match": '"1"'},
+        json={
+            "code": "ANEW",
+            "name": "新源管",
+            "email": "",
+            "department": "",
+            "group": "",
+            "role": "科研人员",
+            "status": "启用",
+        },
+    )
+    assert demote_new.status_code == 422
+
+    # 旧源管理员 AOLD 已无法通过新源登录，且仍保留有效管理员 ANEW，允许降级 AOLD
+    demote_old = await client.patch(
+        f"/api/v1/admin/people/{adm_old.id}",
+        headers={**sa_headers, "If-Match": '"1"'},
+        json={
+            "code": "AOLD",
+            "name": "旧源管",
+            "email": "",
+            "department": "",
+            "group": "",
+            "role": "科研人员",
+            "status": "启用",
+        },
+    )
+    assert demote_old.status_code == 200

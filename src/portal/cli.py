@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from portal.auth.sso_platforms import resolve_effective_issuer
 from portal.core.config import Settings, get_settings
 from portal.core.constants import (
     DEFAULT_MESSAGE_TYPES,
@@ -159,7 +160,7 @@ async def _ensure_bootstrap_sso_admin(session: AsyncSession, settings: Settings)
     code = settings.portal_bootstrap_admin.strip()
     if not code:
         return False
-    issuer = settings.expected_issuer
+    issuer = await resolve_effective_issuer(session, settings)
     ext_stmt = (
         select(User.id)
         .join(UserAuthIdentity, UserAuthIdentity.user_id == User.id)

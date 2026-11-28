@@ -78,6 +78,20 @@ async def resolve_runtime_endpoints(
     return defaults
 
 
+async def resolve_effective_issuer(
+    session: AsyncSession,
+    settings: Settings,
+) -> str:
+    """返回当前生效的外部认证身份源（OIDC 模式优先取 DB 动态 bridge，回退静态配置）。"""
+    if settings.auth_mode != "oidc":
+        return settings.expected_issuer
+    bridge_url = await session.scalar(
+        select(Platform.base_url).where(Platform.code == "bridge")
+    )
+    cleaned = str(bridge_url or "").strip().rstrip("/")
+    return cleaned or settings.expected_issuer
+
+
 def _validate_start_entry(
     base: str,
     entry: str,
@@ -123,6 +137,8 @@ async def _newapi_start_url(
     base_url: str,
     settings: Settings,
     http_client: httpx.AsyncClient | None = None,
+    *,
+    bridge_issuer: str = "",
 ) -> str:
     base = validate_http_url(base_url, "模型平台").rstrip("/")
     if urlsplit(base).query:
@@ -132,9 +148,9 @@ async def _newapi_start_url(
         settings.newapi_redirect.strip() or f"{base}/oauth/oidc",
         "模型平台回调",
     )
+    effective_bridge = (bridge_issuer or settings.oidc_issuer).strip().rstrip("/")
     authorize_ep = validate_http_url(
-        settings.bridge_authorize.strip()
-        or f"{settings.oidc_issuer.strip().rstrip('/')}/authorize",
+        settings.bridge_authorize.strip() or f"{effective_bridge}/authorize",
         "OIDC 授权端点",
     )
 
@@ -307,6 +323,7 @@ async def build_platform_authorization_url(
             endpoints.get("model") or settings.newapi_base,
             settings,
             http_client=http_client,
+            bridge_issuer=endpoints.get("bridge") or settings.oidc_issuer,
         )
     if platform == "aistation":
         base = endpoints.get("compute") or settings.effective_aistation_base
