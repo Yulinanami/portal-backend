@@ -34,7 +34,9 @@ def _self_origins(request: Request) -> set[str]:
 
 def check_origin(request: Request) -> None:
     """写请求强制校验 Origin/Referer；生产环境两者均缺时直接拒绝。"""
-    settings = get_settings()
+    app = request.scope.get("app")
+    app_state = getattr(app, "state", None)
+    settings = getattr(app_state, "settings", None) or get_settings()
     allowed = {
         norm for raw in settings.allowed_origin_list if (norm := normalize_origin(raw))
     } | _self_origins(request)

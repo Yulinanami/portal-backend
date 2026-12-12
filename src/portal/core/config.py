@@ -1,4 +1,4 @@
-"""统一环境变量配置与校验（替代多份 .env 与 platforms.local.json）。"""
+"""统一环境变量配置与校验。"""
 
 from __future__ import annotations
 
@@ -64,7 +64,6 @@ class Settings(BaseSettings):
     )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        # 测试运行时自动屏蔽磁盘 .env，避免本地运维配置污染单测环境变量。
         if "_env_file" not in kwargs and (
             os.getenv("APP_ENV") == "test" or "PYTEST_CURRENT_TEST" in os.environ
         ):
@@ -256,7 +255,7 @@ class Settings(BaseSettings):
         return (self.datahub_base or self.data_base).strip().rstrip("/")
 
     def allowed_origins_for(self, platform_code: str) -> set[str]:
-        """返回指定平台允许接收凭据的规范化 Origin 集合（默认锁定部署配置，支持运维显式扩展）。"""
+        """返回指定平台允许接收凭据的规范化 Origin 集合。"""
         key = platform_code.strip().lower()
         canonical = _PLATFORM_ORIGIN_ALIASES.get(key, key)
         base_map: dict[str, tuple[str, ...]] = {

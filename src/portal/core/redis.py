@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import orjson
 import redis.asyncio as aioredis
-from redis.exceptions import RedisError
+from redis.exceptions import LockError, RedisError
 
 from portal.core.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 _redis_client: aioredis.Redis | None = None
 
@@ -93,7 +96,7 @@ class RedisHelper:
         ttl_seconds: int = 20,
         wait_timeout: float = 5.0,
     ) -> AsyncIterator[bool]:
-        """基于 redis-py `Lock` 的分布式锁；未取到锁时以 `False` 降级，不阻塞调用方。"""
+        """基于 redis-py `Lock` 的分布式锁；未取到锁时以 `False` 降级。"""
         lock = self.client.lock(
             key,
             timeout=ttl_seconds,
@@ -106,7 +109,10 @@ class RedisHelper:
             yield acquired
         finally:
             if acquired:
-                await lock.release()
+                try:
+                    await lock.release()
+                except LockError:
+                    logger.warning("释放分布式锁失败（可能已超时过期）: %s", key)
 
     async def is_breaker_open(self, system: str) -> bool:
         try:

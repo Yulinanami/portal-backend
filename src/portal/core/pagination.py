@@ -26,19 +26,15 @@ def parse_page_args(
     return p, s
 
 
-def slice_page(
+def slice_page_items(
     items: list[T],
     *,
     page: str | int | None = 1,
     page_size: str | int | None = 20,
     default_size: int = 20,
     max_size: int = 100,
-) -> dict[str, object]:
+) -> tuple[list[T], int, int, int]:
+    """返回 `(当前页切片, page, page_size, total)`。"""
     p, s = parse_page_args(page, page_size, default_size=default_size, max_size=max_size)
     start = (p - 1) * s
-    return {
-        "items": items[start : start + s],
-        "page": p,
-        "page_size": s,
-        "total": len(items),
-    }
+    return items[start : start + s], p, s, len(items)

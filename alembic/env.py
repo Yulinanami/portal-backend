@@ -10,9 +10,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+from portal import models as _models  # noqa: F401
 from portal.core.config import get_settings
-from portal.db import models as _models  # noqa: F401
-from portal.db.base import Base
+from portal.database import Base
 
 config = context.config
 

@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import mysql
 
-from portal.db.base import (
+from portal.database import (
     Binary32,
     MediumText,
     UBigInt,

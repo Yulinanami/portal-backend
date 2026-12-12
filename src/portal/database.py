@@ -1,16 +1,29 @@
-"""异步 SQLAlchemy 引擎、会话工厂与时间工具。"""
+"""异步 SQLAlchemy 引擎、会话工厂、ORM 基类与通用列类型。"""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Annotated
 
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Integer,
+    LargeBinary,
+    MetaData,
+    SmallInteger,
+    String,
+    Text,
+)
+from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from portal.core.config import Settings, get_settings
 
@@ -19,6 +32,46 @@ CST = timezone(timedelta(hours=8))
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
+NAMING_CONVENTION = {
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "uq": "uk_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_N_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+MYSQL_TABLE_KWARGS: dict[str, str] = {
+    "mysql_engine": "InnoDB",
+    "mysql_charset": "utf8mb4",
+    "mysql_collate": "utf8mb4_0900_ai_ci",
+}
+
+UBigInt = BigInteger().with_variant(mysql.BIGINT(unsigned=True), "mysql")
+UInt = Integer().with_variant(mysql.INTEGER(unsigned=True), "mysql")
+UTinyInt = SmallInteger().with_variant(mysql.TINYINT(unsigned=True), "mysql")
+UTCDateTime = DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
+MediumText = Text().with_variant(mysql.MEDIUMTEXT(), "mysql")
+Binary32 = LargeBinary(32).with_variant(mysql.BINARY(32), "mysql")
+
+BigIntPK = Annotated[
+    int,
+    mapped_column(
+        BigInteger()
+        .with_variant(Integer, "sqlite")
+        .with_variant(mysql.BIGINT(unsigned=True), "mysql"),
+        primary_key=True,
+        autoincrement=True,
+    ),
+]
+
+
+def bin_varchar(length: int) -> String:
+    """精确区分大小写的字符串列（MySQL 8 使用 utf8mb4_0900_bin）。"""
+    return String(length).with_variant(
+        mysql.VARCHAR(length, collation="utf8mb4_0900_bin"),
+        "mysql",
+    )
+
 
 def utcnow_naive() -> datetime:
     """返回无时区标志的 UTC 时间（匹配 MySQL DATETIME(6) 规范）。"""
@@ -26,7 +79,7 @@ def utcnow_naive() -> datetime:
 
 
 def cst_today_str() -> str:
-    """返回东八区当前日期 YYYY-MM-DD（供科研/数据未接通兜底使用）。"""
+    """返回东八区当前日期 YYYY-MM-DD。"""
     return datetime.now(CST).strftime("%Y-%m-%d")
 
 
@@ -42,6 +95,38 @@ def format_cst_date(
     aware_utc = value.replace(tzinfo=UTC) if value.tzinfo is None else value
     cst_dt = aware_utc.astimezone(CST)
     return cst_dt.strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
+
+
+class Base(DeclarativeBase):
+    """全局 ORM 基类。"""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class TimestampMixin:
+    """UTC 创建与更新时间 Mixin。"""
+
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=utcnow_naive,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=utcnow_naive,
+        onupdate=utcnow_naive,
+    )
+
+
+class RowVersionMixin:
+    """乐观锁版本号 Mixin。"""
+
+    row_version: Mapped[int] = mapped_column(
+        UBigInt,
+        nullable=False,
+        default=1,
+    )
 
 
 def build_async_engine(settings: Settings) -> AsyncEngine:
@@ -97,12 +182,7 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def release_readonly_session(session: AsyncSession) -> None:
-    """在发起外部平台 HTTP 请求前结束只读事务并立即归还数据库连接池槽位。
-
-    仅在存在活动事务且无未提交写变更时调用 `close()`：SQLAlchemy 2.0 中 `close()`
-    会执行 `expunge_all()` 并回滚只读事务、归还物理连接，保留已加载属性，后续若确需
-    写审计或业务落库会自动开启新的短事务。
-    """
+    """在发起外部平台 HTTP 请求前结束只读事务并立即归还数据库连接池槽位。"""
     if not session.in_transaction():
         return
     if session.new or session.dirty or session.deleted:

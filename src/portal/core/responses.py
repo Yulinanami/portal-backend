@@ -1,23 +1,74 @@
-"""统一 JSON 响应封套、ETag 乐观锁头与全局异常处理。"""
+"""统一响应封套构建、ETag 头注入与全局异常映射。"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeVar
 
 import orjson
 import structlog
 from asgi_correlation_id import correlation_id
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import RequestValidationError, ResponseValidationError
+from pydantic import BaseModel
 from redis.exceptions import RedisError
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from portal.schemas.common import ApiMeta, ApiResponse
+
+DataT = TypeVar("DataT")
+
 _logger = structlog.get_logger("portal.exceptions")
+
+SHORT_CACHE = "public, max-age=60"
+LONG_CACHE = "public, max-age=31536000, immutable"
+PUBLIC_META: dict[str, Any] = {"scope": "public", "source": "portal"}
 
 
 def current_request_id() -> str:
     return correlation_id.get() or ""
+
+
+def ok_envelope(
+    response: Response,
+    data: DataT,
+    *,
+    message: str = "",
+    meta: dict[str, Any] | None = None,
+    etag_version: int | str | None = None,
+    cache_control: str = "no-store",
+    headers: dict[str, str] | None = None,
+) -> ApiResponse[DataT]:
+    """写入缓存与 ETag 响应头，并返回 `ApiResponse[T]` 供 FastAPI `response_model` 序列化。"""
+    final_meta: dict[str, Any] = {
+        "state": "ready",
+        "data_origin": "portal",
+        "scope": "self",
+    }
+    if meta:
+        final_meta.update(meta)
+
+    if etag_version is None and isinstance(data, BaseModel):
+        rv = getattr(data, "row_version", None)
+        if rv is not None:
+            etag_version = rv
+    elif etag_version is None and isinstance(data, dict) and "row_version" in data:
+        etag_version = data["row_version"]
+
+    response.headers["Cache-Control"] = cache_control
+    if etag_version is not None:
+        response.headers["ETag"] = f'"{etag_version}"'
+    if headers:
+        for key, value in headers.items():
+            response.headers[key] = value
+
+    return ApiResponse(
+        code="OK",
+        message=message,
+        request_id=current_request_id(),
+        data=data,
+        meta=ApiMeta.model_validate(final_meta),
+    )
 
 
 def _json_response(
@@ -32,44 +83,6 @@ def _json_response(
         media_type="application/json",
         headers=headers,
     )
-
-
-def ok_response(
-    data: Any = None,
-    *,
-    message: str = "",
-    meta: dict[str, Any] | None = None,
-    status_code: int = 200,
-    headers: dict[str, str] | None = None,
-    etag_version: int | str | None = None,
-    cache_control: str = "no-store",
-) -> Response:
-    """构造对齐原门户契约的统一成功 JSON 响应。"""
-    final_meta: dict[str, Any] = {
-        "state": "ready",
-        "data_origin": "portal",
-        "scope": "self",
-    }
-    if meta:
-        final_meta.update(meta)
-
-    if etag_version is None and isinstance(data, dict) and "row_version" in data:
-        etag_version = data["row_version"]
-
-    resp_headers: dict[str, str] = {"Cache-Control": cache_control}
-    if etag_version is not None:
-        resp_headers["ETag"] = f'"{etag_version}"'
-    if headers:
-        resp_headers.update(headers)
-
-    body = {
-        "code": "OK",
-        "message": message,
-        "request_id": current_request_id(),
-        "data": data,
-        "meta": final_meta,
-    }
-    return _json_response(body, status_code=status_code, headers=resp_headers)
 
 
 def error_response(
@@ -96,13 +109,7 @@ def error_response(
     )
 
 
-SHORT_CACHE = "public, max-age=60"
-LONG_CACHE = "public, max-age=31536000, immutable"
-PUBLIC_META = {"scope": "public", "source": "portal"}
-
-
 def _format_validation_error(error: dict[str, Any]) -> str:
-    """把 Pydantic 错误定位到具体字段，便于前端与排查直接看出是哪个参数。"""
     location = [
         str(part)
         for part in error.get("loc", ())
@@ -128,26 +135,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             message = str(detail or "请求失败。")
             data = {"login_url": "/login"} if exc.status_code == 401 else None
         if exc.status_code >= 500:
-            _logger.error(
-                "http_exception",
-                status_code=exc.status_code,
-                code=code,
-                detail=message,
-            )
+            _logger.error("http_exception", status_code=exc.status_code, code=code, detail=message)
         elif exc.status_code in (403, 429):
             _logger.warning(
-                "http_exception",
-                status_code=exc.status_code,
-                code=code,
-                detail=message,
+                "http_exception", status_code=exc.status_code, code=code, detail=message
             )
         else:
-            _logger.debug(
-                "http_exception",
-                status_code=exc.status_code,
-                code=code,
-                detail=message,
-            )
+            _logger.debug("http_exception", status_code=exc.status_code, code=code, detail=message)
         return error_response(
             code=code,
             message=message,
@@ -169,13 +163,20 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=422,
         )
 
+    @app.exception_handler(ResponseValidationError)
+    async def handle_response_validation_error(
+        _request: Request, exc: ResponseValidationError
+    ) -> Response:
+        _logger.error("response_validation_error", status_code=500, errors=exc.errors())
+        return error_response(
+            code="INTERNAL_ERROR",
+            message="响应数据契约校验失败。",
+            status_code=500,
+        )
+
     @app.exception_handler(IntegrityError)
     async def handle_integrity_error(_request: Request, exc: IntegrityError) -> Response:
-        _logger.warning(
-            "db_integrity_error",
-            status_code=409,
-            error=str(exc.orig or exc),
-        )
+        _logger.warning("db_integrity_error", status_code=409, error=str(exc.orig or exc))
         return error_response(
             code="DATA_CONFLICT",
             message="数据唯一约束或关联状态冲突，请刷新后重试。",

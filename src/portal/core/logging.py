@@ -35,6 +35,11 @@ _ES_QUEUE_MAX = 20000
 _es_handler: ESHandler | None = None
 
 
+def _is_sensitive_key(key: Any) -> bool:
+    lowered = str(key).lower()
+    return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+
+
 def _redact_value(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -44,11 +49,6 @@ def _redact_value(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_value(item) for item in value]
     return value
-
-
-def _is_sensitive_key(key: Any) -> bool:
-    lowered = str(key).lower()
-    return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
 
 
 def _redact_sensitive(
@@ -201,7 +201,7 @@ async def write_es_documents(
     prefix: str | None = None,
     request_timeout: float = 3.0,
 ) -> bool:
-    """异步批量写入 Elasticsearch（供前端日志上报等 HTTP 端点复用）；未启用或失败返回 False。"""
+    """异步批量写入 Elasticsearch；未启用或失败返回 False。"""
     if not settings.es_enabled or not docs:
         return False
     es_url = (settings.es_url or "http://es:9200").strip().rstrip("/")

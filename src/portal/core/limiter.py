@@ -1,4 +1,4 @@
-"""客户端真实 IP 解析（用于 slowapi 限流与审计日志 IP 落库）。"""
+"""客户端真实 IP 解析与 slowapi 限流配置。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ def extract_client_ip(request: Request) -> str:
     peer_host = request.client.host if request.client and request.client.host else ""
     if not peer_host:
         return "unknown"
-    settings = get_settings()
+    app = request.scope.get("app")
+    app_state = getattr(app, "state", None)
+    settings = getattr(app_state, "settings", None) or get_settings()
     try:
         peer_ip = ipaddress.ip_address(peer_host)
     except ValueError:
@@ -37,7 +39,7 @@ def extract_client_ip(request: Request) -> str:
 
 
 def configure_limiter(settings: Settings) -> None:
-    """按实际生效环境配置 slowapi 存储后端（避免模块导入期提前校验配置）。"""
+    """按实际生效环境配置 slowapi 存储后端。"""
     storage_uri = "memory://" if settings.app_env == "test" else settings.redis_url
     limiter._storage_uri = storage_uri  # noqa: SLF001
     storage = storage_from_string(storage_uri)
