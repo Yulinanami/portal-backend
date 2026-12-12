@@ -232,11 +232,16 @@ class AsyncOIDCClient:
 
         iss = str(claims["iss"]).rstrip("/")
 
+        from portal.auth.service import parse_job_title_codes
+
         employee = str(
             claims.get("person_code")
             or claims.get("preferred_username")
             or claims["sub"]
         ).strip()
+        title_codes = parse_job_title_codes(
+            claims, fields_csv=self._settings.portal_job_title_fields
+        )
         return {
             "issuer": iss,
             "subject": str(claims["sub"]),
@@ -244,4 +249,6 @@ class AsyncOIDCClient:
             "name": str(claims.get("name") or claims["sub"]),
             "email": str(claims.get("email") or ""),
             "department": str(claims.get("department") or ""),
+            "job_title_code": title_codes[0] if title_codes else "",
+            "job_title_codes": title_codes,
         }

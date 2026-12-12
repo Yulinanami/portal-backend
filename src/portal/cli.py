@@ -7,6 +7,7 @@ import asyncio
 import sys
 from typing import Any
 
+import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,7 @@ from portal.core.db import (
     init_db_engine,
     utcnow_naive,
 )
+from portal.core.logging import configure_logging
 from portal.db.models import (
     AboutPage,
     AuditLog,
@@ -235,7 +237,7 @@ async def _ensure_bootstrap_sso_admin(session: AsyncSession, settings: Settings)
 
 
 async def _ensure_local_password_admin(session: AsyncSession, settings: Settings) -> bool:
-    """按环境变量维护独立的 local_password 管理员，绝不污染外部 SSO 账号。"""
+    """按环境变量维护唯一的本地密码超级管理员，账号改名时原地复用，绝不污染外部 SSO 账号。"""
     username = settings.portal_admin_username.strip()
     password = settings.portal_admin_password
     if not username or not password:
@@ -247,32 +249,45 @@ async def _ensure_local_password_admin(session: AsyncSession, settings: Settings
             UserAuthIdentity.username == username,
         )
     )
+    if identity is None:
+        identity = await session.scalar(
+            select(UserAuthIdentity)
+            .join(User, User.id == UserAuthIdentity.user_id)
+            .where(
+                UserAuthIdentity.auth_type == "local_password",
+                User.role_code == "super_admin",
+            )
+            .order_by(User.id)
+        )
+
     if identity is not None:
         user = await session.get(User, identity.user_id)
         assert user is not None
         ok, _ = verify_and_update_password(password, identity.password_hash)
         if (
             ok
-            and user.role_code in ("admin", "super_admin")
+            and identity.username == username
+            and user.role_code == "super_admin"
             and user.status == "active"
         ):
             return False
-        if user.role_code not in ("admin", "super_admin"):
-            user.role_code = "admin"
+        identity.username = username
+        identity.password_hash = hash_password(password)
+        identity.is_verified = 1
+        if user.role_code != "super_admin":
+            user.role_code = "super_admin"
             user.authz_revision += 1
         if user.status != "active":
             user.status = "active"
             user.authz_revision += 1
         user.row_version += 1
-        identity.password_hash = hash_password(password)
-        identity.is_verified = 1
         await session.flush()
     else:
         user = User(
             employee_no=None,
             name="管理员",
             email=None,
-            role_code="admin",
+            role_code="super_admin",
             status="active",
         )
         session.add(user)
@@ -297,7 +312,7 @@ async def _ensure_local_password_admin(session: AsyncSession, settings: Settings
             object_id=str(user.id),
             result="success",
             request_id="bootstrap",
-            detail={"username": username},
+            detail={"username": username, "role": "super_admin"},
         )
     )
     return True
@@ -361,12 +376,13 @@ async def run_bootstrap(session: AsyncSession, settings: Settings) -> dict[str, 
 
 async def _cli_bootstrap() -> None:
     settings = get_settings()
+    configure_logging(settings.log_level, app_env=settings.app_env)
     init_db_engine(settings)
     try:
         factory = get_session_factory()
         async with factory() as session:
             summary = await run_bootstrap(session, settings)
-        print("初始化完成：", summary)
+        structlog.get_logger("portal.cli").info("bootstrap_completed", **summary)
     finally:
         await dispose_db_engine()
 

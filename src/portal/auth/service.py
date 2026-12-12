@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+import structlog
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from portal.core.config import Settings
-from portal.core.constants import ROLES
+from portal.core.constants import (
+    JOB_TITLE_ROLE_PRIORITY,
+    JOB_TITLE_ROLES,
+    JOB_TITLES,
+    ROLES,
+)
 from portal.core.crypto import sha256_hex, verify_and_update_password
 from portal.core.db import format_cst_date, utcnow_naive
 from portal.db.models import (
@@ -48,6 +55,104 @@ def compute_identity_state(
     return "current", primary.issuer, primary.subject
 
 
+_JOB_TITLE_SEPARATORS = re.compile(r"[,，;；、/\s]+")
+_DEFAULT_JOB_TITLE_FIELDS: tuple[str, ...] = (
+    "job_title_code",
+    "job_title_codes",
+    "job_title_code2",
+    "job_title_code_2",
+    "title_code",
+    "title_code2",
+    "post_code",
+    "post_code2",
+    "position_code",
+    "duty_code",
+    "job_code",
+    "titleCode",
+    "postCode",
+    "positionCode",
+    "dutyCode",
+    "jobCode",
+    "职务编号",
+    "岗位编号",
+    "职位编号",
+)
+
+
+def _expand_job_title_parts(value: Any) -> list[str]:
+    if value is None or isinstance(value, dict):
+        return []
+    if isinstance(value, (list, tuple, set)):
+        parts: list[str] = []
+        for item in value:
+            parts.extend(_expand_job_title_parts(item))
+        return parts
+    return [part for part in _JOB_TITLE_SEPARATORS.split(str(value).strip()) if part]
+
+
+def parse_job_title_codes(
+    values: Mapping[str, Any] | None,
+    *,
+    fields_csv: str | None = None,
+) -> list[str]:
+    """从 OIDC claims / MSSO userinfo 收集职务编号，去重后最多保留 4 个。"""
+    if not values:
+        return []
+    fields = (
+        tuple(name.strip() for name in fields_csv.split(",") if name.strip())
+        if fields_csv
+        else _DEFAULT_JOB_TITLE_FIELDS
+    )
+    folded = {str(key).casefold(): val for key, val in values.items()}
+    codes: list[str] = []
+    for name in fields:
+        for part in _expand_job_title_parts(folded.get(name.casefold())):
+            code = part.strip().upper()[:32]
+            if code and code not in codes:
+                codes.append(code)
+    return codes[:4]
+
+
+def job_title_label(code: str | None) -> str:
+    """职务编号 → 界面显示名；带 / 只取前半段，去掉括号内说明。"""
+    label = JOB_TITLES.get(str(code or "").strip().upper(), "")
+    if not label:
+        return ""
+    label = label.split("/", 1)[0].strip()
+    return re.sub(r"（[^）]*）|\([^)]*\)", "", label).strip()
+
+
+def role_from_job_title(
+    values: Mapping[str, Any] | None,
+    *,
+    fields_csv: str | None = None,
+) -> str:
+    """职务编号映射到门户角色；多个编号跨级别时取权限较高者。"""
+    roles = {
+        JOB_TITLE_ROLES.get(code, "")
+        for code in parse_job_title_codes(values, fields_csv=fields_csv)
+    }
+    for candidate in JOB_TITLE_ROLE_PRIORITY:
+        if candidate in roles:
+            return candidate
+    return ""
+
+
+def _job_title_view(raw_code: str | None, fallback_role_label: str) -> dict[str, Any]:
+    codes = parse_job_title_codes({"job_title_code": raw_code}) if raw_code else []
+    labels: list[str] = []
+    for code in codes:
+        label = job_title_label(code)
+        if label and label not in labels:
+            labels.append(label)
+    return {
+        "job_title_code": ",".join(codes),
+        "job_title_codes": codes,
+        "job_title": "、".join(labels) or fallback_role_label,
+        "job_titles": labels,
+    }
+
+
 def serialize_person(
     user: User,
     *,
@@ -63,6 +168,7 @@ def serialize_person(
         "current": "院统一认证",
         "unbound": "未绑定",
     }
+    role_label = ROLES.get(user.role_code, user.role_code)
     return {
         "id": str(user.id),
         "user_id": str(user.id),
@@ -71,8 +177,9 @@ def serialize_person(
         "email": clean_email(user.email),
         "department": department_name,
         "group": group_name,
-        "role": ROLES.get(user.role_code, user.role_code),
+        "role": role_label,
         "role_code": user.role_code,
+        **_job_title_view(user.job_title_code, role_label),
         "status": "启用" if user.status == "active" else "停用",
         "bound": state != "unbound",
         "identity_state": state,
@@ -85,6 +192,7 @@ def serialize_person(
 
 
 def serialize_whoami(user: User, *, department_name: str = "") -> dict[str, Any]:
+    role_label = ROLES.get(user.role_code, user.role_code)
     return {
         "id": str(user.id),
         "name": user.name,
@@ -94,6 +202,7 @@ def serialize_whoami(user: User, *, department_name: str = "") -> dict[str, Any]
         "email": clean_email(user.email),
         "mobile": "",
         "roles": user.role_code,
+        **_job_title_view(user.job_title_code, role_label),
     }
 
 
@@ -258,6 +367,16 @@ async def bind_sso_user(
         raise HTTPException(403, "当前账号已停用。")
 
     name = str(claims.get("name") or employee)[:120]
+    title_codes = parse_job_title_codes(claims, fields_csv=settings.portal_job_title_fields)
+    job_title_code = ",".join(title_codes)[:128] or None
+    existing_role = user.role_code if user is not None and user.role_code in ROLES else ""
+    title_role = role_from_job_title(claims, fields_csv=settings.portal_job_title_fields)
+    # 不自动降级已有的系统管理员/超级管理员；无职务编号时保留原角色。
+    if existing_role in ("admin", "super_admin"):
+        target_role = existing_role
+    else:
+        target_role = title_role or existing_role or "researcher"
+
     dept_name = str(claims.get("department") or "").strip()[:120]
     dept_id = user.department_id if user is not None else None
     if dept_name and dept_id is None:
@@ -285,7 +404,8 @@ async def bind_sso_user(
             name=name,
             email=email,
             department_id=dept_id,
-            role_code="researcher",
+            job_title_code=job_title_code,
+            role_code=target_role,
             status="active",
             authz_revision=1,
             row_version=1,
@@ -310,17 +430,24 @@ async def bind_sso_user(
         elif not user.employee_no:
             user.employee_no = employee
 
+        role_changed = user.role_code != target_role
         final_email = email or clean_email(user.email) or None
         changed = (
             user.name != name
             or clean_email(user.email) != (final_email or "")
             or user.department_id != dept_id
+            or (user.job_title_code or "") != (job_title_code or "")
+            or role_changed
             or employee_changed
         )
         user.name = name
         user.email = final_email
         user.department_id = dept_id
+        user.job_title_code = job_title_code
+        user.role_code = target_role
         user.last_login_at = now
+        if role_changed:
+            user.authz_revision += 1
         if changed:
             user.row_version += 1
 
@@ -342,6 +469,11 @@ async def bind_sso_user(
         if employee_changed:
             await session.execute(
                 delete(UserPlatformCredential).where(UserPlatformCredential.user_id == user.id)
+            )
+            structlog.get_logger("portal.auth").warning(
+                "sso_employee_changed_credentials_revoked",
+                user_id=int(user.id),
+                auth_type=auth_type,
             )
 
     await session.flush()

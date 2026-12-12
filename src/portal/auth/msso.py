@@ -71,6 +71,9 @@ async def exchange_msso_claims(
     if str(info.get("error_code")) != "00" or not person_code:
         raise MSSOError("院网未返回有效人员身份")
 
+    from portal.auth.service import parse_job_title_codes
+
+    title_codes = parse_job_title_codes(info, fields_csv=settings.portal_job_title_fields)
     return {
         "issuer": f"{base}/msso",
         "subject": person_code,
@@ -78,4 +81,6 @@ async def exchange_msso_claims(
         "name": str(info.get("pname") or info.get("name") or person_code),
         "email": str(info.get("email") or ""),
         "department": str(info.get("unit_name") or ""),
+        "job_title_code": title_codes[0] if title_codes else "",
+        "job_title_codes": title_codes,
     }
