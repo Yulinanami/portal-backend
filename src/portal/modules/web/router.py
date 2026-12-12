@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from redis.exceptions import RedisError
 from sqlalchemy import text
@@ -18,11 +21,62 @@ from portal.auth.session import (
     DBSession,
     OptionalAuth,
 )
+from portal.core.limiter import extract_client_ip, limiter
+from portal.core.logging import write_es_documents
 from portal.core.responses import ok_response
-from portal.modules.news.service import get_public_article
+from portal.modules.news.service import get_public_article, is_archived_article
 from portal.modules.web.service import build_bootstrap_payload, inject_boot_into_html
 
 router = APIRouter()
+
+_CLIENT_LOG_MAX_BODY = 64 * 1024
+_CLIENT_LOG_MAX_BATCH = 50
+_CLIENT_LOG_ALLOWED_FIELDS = frozenset(
+    {
+        "type",
+        "level",
+        "message",
+        "stack",
+        "url",
+        "method",
+        "status",
+        "duration_ms",
+        "name",
+        "ua",
+        "path",
+        "referrer",
+        "metric",
+        "value",
+        "rating",
+    }
+)
+_CLIENT_LOG_LIMITS: dict[str, int] = {
+    "message": 512,
+    "stack": 2000,
+    "url": 512,
+    "path": 256,
+    "name": 128,
+    "ua": 200,
+    "referrer": 512,
+    "metric": 64,
+    "type": 32,
+    "level": 16,
+    "method": 16,
+}
+
+
+def _clean_client_log_item(item: dict[str, Any]) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "@timestamp": item.get("ts") or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+    }
+    for key, value in item.items():
+        if key not in _CLIENT_LOG_ALLOWED_FIELDS or isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            doc[key] = value
+        elif isinstance(value, str):
+            doc[key] = value[: _CLIENT_LOG_LIMITS.get(key, 256)]
+    return doc
 
 
 def _load_dist_html(settings: AppSettings, filename: str) -> str:
@@ -90,7 +144,10 @@ async def news_shell_page(
     if news_id:
         if not re.fullmatch(r"[0-9]+", news_id):
             status_code = 404
-        elif await get_public_article(db, int(news_id)) is None:
+        elif (
+            await get_public_article(db, int(news_id)) is None
+            and not await is_archived_article(db, int(news_id))
+        ):
             status_code = 404
     raw_html = _load_dist_html(settings, "v2.html")
     boot = None
@@ -143,6 +200,50 @@ async def frontend_bootstrap(
         redis_helper=redis_helper,
     )
     return ok_response(boot)
+
+
+@router.get("/version")
+async def version_info(settings: AppSettings) -> JSONResponse:
+    return JSONResponse(
+        {
+            "version": settings.app_version,
+            "commit": settings.git_commit,
+            "build_time": settings.build_time,
+            "release_time": settings.release_time,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/v1/client-logs")
+@limiter.limit("120/minute")
+async def ingest_client_logs(
+    request: Request,
+    settings: AppSettings,
+) -> JSONResponse:
+    """公开端点接收浏览器端错误与性能日志，按白名单清洗后异步上报 ES。"""
+    raw = await request.body()
+    if len(raw) > _CLIENT_LOG_MAX_BODY:
+        return JSONResponse({"ok": False}, status_code=413)
+    try:
+        payload = json.loads(raw or b"[]")
+    except (ValueError, UnicodeError):
+        return JSONResponse({"ok": False}, status_code=400)
+    items = payload if isinstance(payload, list) else [payload]
+    ip = extract_client_ip(request)
+    docs: list[dict[str, Any]] = []
+    for item in items[:_CLIENT_LOG_MAX_BATCH]:
+        if isinstance(item, dict):
+            doc = _clean_client_log_item(item)
+            doc["ip"] = ip
+            docs.append(doc)
+    if docs:
+        await write_es_documents(
+            docs,
+            settings=settings,
+            prefix=settings.es_frontend_index_prefix or "portal-frontend",
+        )
+    return JSONResponse({"ok": True})
 
 
 @router.get("/healthz")

@@ -326,6 +326,17 @@ async def list_public_articles(
     }
 
 
+async def is_archived_article(session: AsyncSession, news_id: int) -> bool:
+    """判断文章是否曾经发布过（但当前因栏目下线、文章下线或未到时间/过期不在公开集合中）。"""
+    found = await session.scalar(
+        select(NewsArticle.id).where(
+            NewsArticle.id == news_id,
+            NewsArticle.published_at.is_not(None),
+        )
+    )
+    return found is not None
+
+
 async def get_public_article(session: AsyncSession, news_id: int) -> dict[str, Any] | None:
     now = utcnow_naive()
     row = (

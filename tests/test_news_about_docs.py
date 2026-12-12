@@ -91,7 +91,7 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
         headers=headers,
         json={
             "title": "农业智能体发布",
-            "category_code": "news",
+            "category_code": "notice",
             "body_markdown": long_body,
             "cover_asset_id": asset_id,
             "status": "draft",
@@ -116,7 +116,7 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
         headers={**headers, "If-Match": '"1"'},
         json={
             "title": "农业智能体发布",
-            "category_code": "news",
+            "category_code": "notice",
             "body_markdown": body_with_img,
             "cover_asset_id": asset_id,
         },
@@ -209,16 +209,17 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
         assert vis_art.status_code == 200
         assert (await anon_client.get(f"/api/v1/news/assets/{vis_asset_id}")).status_code == 200
 
-    # 3. 最后一个可见栏目保护：隐藏 notice 可成功（同时隐藏其引用图），再隐藏 news 必须 409
+    # 3. 最后一个可见栏目保护：依次隐藏前 3 个可见栏目可成功，再隐藏最后一个必须 409
     cats_resp = await client.get("/api/v1/admin/news/categories", headers=headers)
     cats = cats_resp.json()["data"]["items"]
     notice_cat = next(c for c in cats if c["code"] == "notice")
-    news_cat = next(c for c in cats if c["code"] == "news")
+    other_cats = [c for c in cats if c["code"] != "notice"]
+    last_cat = other_cats[-1]
 
     hide_notice = await client.put(
         f"/api/v1/admin/news/categories/{notice_cat['id']}",
         headers={**headers, "If-Match": f'"{notice_cat["row_version"]}"'},
-        json={"name": "通知", "sort_order": 20, "is_visible": 0},
+        json={"name": "公告", "sort_order": 10, "is_visible": 0},
     )
     assert hide_notice.status_code == 200
     async with httpx.AsyncClient(
@@ -227,10 +228,22 @@ async def test_news_lifecycle_category_guard_and_volume_magic_assets(
     ) as anon_client:
         assert (await anon_client.get(f"/api/v1/news/assets/{vis_asset_id}")).status_code == 404
 
+    for extra_cat in other_cats[:-1]:
+        hide_extra = await client.put(
+            f"/api/v1/admin/news/categories/{extra_cat['id']}",
+            headers={**headers, "If-Match": f'"{extra_cat["row_version"]}"'},
+            json={
+                "name": extra_cat["name"],
+                "sort_order": extra_cat["sort_order"],
+                "is_visible": 0,
+            },
+        )
+        assert hide_extra.status_code == 200
+
     hide_last = await client.put(
-        f"/api/v1/admin/news/categories/{news_cat['id']}",
-        headers={**headers, "If-Match": f'"{news_cat["row_version"]}"'},
-        json={"name": "新闻", "sort_order": 10, "is_visible": 0},
+        f"/api/v1/admin/news/categories/{last_cat['id']}",
+        headers={**headers, "If-Match": f'"{last_cat["row_version"]}"'},
+        json={"name": last_cat["name"], "sort_order": last_cat["sort_order"], "is_visible": 0},
     )
     assert hide_last.status_code == 409
 
@@ -353,7 +366,7 @@ async def test_news_fromisoformat_icontains_and_import_validation(
         headers=headers,
         json={
             "title": "秋粮遥感监测快讯",
-            "category_code": "news",
+            "category_code": "notice",
             "body_markdown": "正文示例内容",
             "status": "draft",
         },

@@ -36,6 +36,7 @@ from portal.modules.news.service import (
     delete_category,
     get_admin_article,
     get_public_article,
+    is_archived_article,
     list_admin_articles,
     list_categories,
     list_public_articles,
@@ -49,7 +50,7 @@ router = APIRouter()
 
 def _parse_news_id(value: str) -> int:
     if not value.isdigit():
-        raise HTTPException(404, "这条新闻不存在或已下线。")
+        raise HTTPException(404, "这条通知不存在或已下线。")
     return int(value)
 
 
@@ -118,7 +119,13 @@ async def public_news_detail(value: str, db: DBSession) -> Response:
     target = _parse_news_id(value)
     article = await get_public_article(db, target)
     if article is None:
-        raise HTTPException(404, "这条新闻不存在或已下线。")
+        if await is_archived_article(db, target):
+            return ok_response(
+                {"redirect": "/news", "reason": "archived"},
+                meta=PUBLIC_META,
+                cache_control=SHORT_CACHE,
+            )
+        raise HTTPException(404, "这条通知不存在或已下线。")
     return ok_response(article, meta=PUBLIC_META, cache_control=SHORT_CACHE)
 
 
@@ -255,7 +262,7 @@ async def admin_news_detail(value: str, _auth: CurrentAdmin, db: DBSession) -> R
     target = _parse_news_id(value)
     article = await get_admin_article(db, target)
     if article is None:
-        raise HTTPException(404, "这条新闻不存在。")
+        raise HTTPException(404, "这条通知不存在。")
     return ok_response(article)
 
 
