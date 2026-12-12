@@ -409,6 +409,12 @@
 - **验证结果**：`uv run ruff check .` 通过（0 errors）；`uv run mypy src` 通过（74 source files，0 issues）；`uv run pytest -v` **41 passed in 27.44s**；`docker compose --env-file .env.example config` 与 `--profile local-db` 编排校验均退出码 0。
 - **遗留与下一步**：启动容器后可通过 `curl http://127.0.0.1:9200/_cat/indices/portal-logs-*?v` 核验日志入库。
 
+### `2026-12-13` — Step 38：参照 fastapi-mysql-learning 从零重写后端分层与全量 Pydantic Schema 契约
+- **完成项**：彻底删除旧版 `src/` 与 `tests/` 后从零重写 `src/portal/`（`database.py`、`main.py`、`cli.py`、`core/`、`models/`、`schemas/`、`services/`、`routers/`）与 `tests/`；所有 JSON 接口均通过 `response_model=ApiResponse[...]` 或强类型 `*Response` 模型由 FastAPI 驱动校验与序列化，所有请求体与查询参数改为显式 Pydantic `*Create`/`*Update`/`*Query` 模型（`Annotated[..., Query()]`）；同步 `alembic/env.py` 与 `alembic/versions/0001_initial_schema.py` 的 `portal.database` 引用；修复 `core/redis.py` 分布式锁超时释放的 `LockError` 防护。
+- **配置/迁移/接口变更**：保持既有数据库表结构、环境变量、Redis 键空间与 HTTP 契约兼容；OpenAPI 完整暴露全站请求/响应 Schema，且响应不再泄露 `_meta` 到 `data` 内。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（75 source files，0 issues）；`uv run pytest -v` **16 passed in 2.92s**（涵盖契约断言、OpenAPI Schema、认证会话、各业务模块 CRUD、上游集成与 Alembic SQLite 迁移）；确认 `../portal-project` 未被改动。
+- **遗留与下一步**：无。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
