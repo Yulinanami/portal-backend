@@ -115,6 +115,11 @@ class Settings(BaseSettings):
     portal_bootstrap_reactivate: bool = False
     portal_admin_username: str = "admin"
     portal_admin_password: str = ""
+    portal_job_title_fields: str = (
+        "job_title_code,job_title_codes,job_title_code2,job_title_code_2,"
+        "title_code,title_code2,post_code,post_code2,position_code,duty_code,job_code,"
+        "titleCode,postCode,positionCode,dutyCode,jobCode,职务编号,岗位编号,职位编号"
+    )
 
     # --- 模型服务（NewAPI） ---
     newapi_base: str = "https://llm.ai.izaas.cn"
@@ -139,6 +144,14 @@ class Settings(BaseSettings):
     aistation_web_base: str = "https://aist.ai.izaas.cn"
     aistation_login_url: str = ""
     aistation_ppu_type: str = ""
+    compute_application_oa_url: str = ""
+    compute_application_template_url: str = ""
+    compute_application_estimate_url: str = ""
+    compute_application_commitment_url: str = ""
+    compute_application_review_sla: str = ""
+    compute_application_institute_sla: str = ""
+    compute_application_research_sla: str = ""
+    compute_application_activate_sla: str = ""
 
     # --- 智能体广场（Dify） ---
     dify_base: str = "https://dify.ai.izaas.cn"
@@ -159,10 +172,21 @@ class Settings(BaseSettings):
     data_base: str = "https://datahub.ai.izaas.cn"
     datahub_token: str = ""
     datahub_sso_entry: str = ""
-    skillhub_base: str = "https://skills.ai.izaas.cn"
+    skillhub_base: str = "https://skill.ai.izaas.cn"
     skillhub_sso_entry: str = ""
     mcphub_base: str = "https://mcp.ai.izaas.cn"
     edu_base: str = "https://edu.ai.izaas.cn"
+
+    # --- 版本信息与 Elasticsearch 统一日志 ---
+    app_version: str = "dev"
+    git_commit: str = "unknown"
+    build_time: str = ""
+    release_time: str = ""
+    es_enabled: bool = False
+    es_url: str = "http://es:9200"
+    es_index_prefix: str = "portal-app"
+    es_frontend_index_prefix: str = "portal-frontend"
+    portal_service: str = "portal"
 
     @model_validator(mode="after")
     def validate_security_constraints(self) -> Settings:

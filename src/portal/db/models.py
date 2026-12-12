@@ -94,6 +94,7 @@ class User(RowVersionMixin, TimestampMixin, Base):
         nullable=True,
         index=True,
     )
+    job_title_code: Mapped[str | None] = mapped_column(String(128), nullable=True)
     role_code: Mapped[str] = mapped_column(String(32), nullable=False, default="researcher")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     authz_revision: Mapped[int] = mapped_column(UBigInt, nullable=False, default=1)
@@ -519,6 +520,42 @@ class AuditLog(Base):
     )
 
 
+class NotificationSyncCursor(Base):
+    """⑲ 个人消息增量同步游标表（按源系统与用户记录 sync_cursor）。"""
+
+    __tablename__ = "notification_sync_cursors"
+    __table_args__ = (
+        UniqueConstraint("source_system", "user_id", name="uk_notif_sync_cursor"),
+        MYSQL_TABLE_KWARGS,
+    )
+
+    id: Mapped[BigIntPK]
+    source_system: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        UBigInt,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    cursor: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        nullable=False,
+        default=utcnow_naive,
+        onupdate=utcnow_naive,
+    )
+
+
+class ComputeFaqClick(Base):
+    """⑳ 算力申请常见问题点击计数表。"""
+
+    __tablename__ = "compute_application_faq_clicks"
+    __table_args__ = (MYSQL_TABLE_KWARGS,)
+
+    question_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    click_count: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
+
+
 __all__ = [
     "Department",
     "ResearchGroup",
@@ -537,5 +574,7 @@ __all__ = [
     "ExternalAppRef",
     "UserFavorite",
     "Notification",
+    "NotificationSyncCursor",
+    "ComputeFaqClick",
     "AuditLog",
 ]

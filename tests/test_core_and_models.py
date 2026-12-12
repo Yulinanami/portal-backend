@@ -78,8 +78,8 @@ async def test_redis_helper_atomic_state_lock_and_breaker(fake_redis: RedisHelpe
     assert await fake_redis.is_breaker_open("aistation") is False
 
 
-def test_orm_metadata_has_exactly_18_tables_and_mysql_ddl() -> None:
-    assert len(Base.metadata.tables) == 18
+def test_orm_metadata_has_expected_20_tables_and_mysql_ddl() -> None:
+    assert len(Base.metadata.tables) == 20
     dialect = mysql.dialect()
     user_ddl = str(CreateTable(User.__table__).compile(dialect=dialect))
     ident_ddl = str(CreateTable(UserAuthIdentity.__table__).compile(dialect=dialect))
@@ -143,11 +143,11 @@ async def test_bootstrap_idempotency(
     first = await run_bootstrap(db_session, cfg)
     assert first["platforms_created"] == 6
     assert first["settings_created"] is True
-    assert first["news_categories_created"] == 2
+    assert first["news_categories_created"] == 4
     assert first["about_created"] is True
     assert first["sso_admin_bootstrapped"] is True
     assert first["local_admin_bootstrapped"] is True
-    assert first["super_admin_promoted"] is True
+    assert first["super_admin_promoted"] is False
 
     # 二次重复执行完全幂等
     second = await run_bootstrap(db_session, cfg)
@@ -159,7 +159,7 @@ async def test_bootstrap_idempotency(
     assert second["super_admin_promoted"] is False
 
     assert await db_session.scalar(select(func.count(Platform.id))) == 6
-    assert await db_session.scalar(select(func.count(NewsCategory.id))) == 2
+    assert await db_session.scalar(select(func.count(NewsCategory.id))) == 4
     assert await db_session.get(SystemSetting, 1) is not None
     assert await db_session.get(AboutPage, 1) is not None
 

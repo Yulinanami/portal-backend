@@ -114,6 +114,7 @@ def upgrade() -> None:
             ),
             nullable=True,
         ),
+        sa.Column("job_title_code", sa.String(128), nullable=True),
         sa.Column("role_code", sa.String(32), nullable=False, server_default="researcher"),
         sa.Column("status", sa.String(16), nullable=False, server_default="active"),
         sa.Column("authz_revision", UBigInt, nullable=False, server_default="1"),
@@ -525,8 +526,42 @@ def upgrade() -> None:
     op.create_index("ix_audit_logs_request_id", "audit_logs", ["request_id"])
     op.create_index("ix_audit_logs_created_at", "audit_logs", ["created_at"])
 
+    # 19. notification_sync_cursors
+    op.create_table(
+        "notification_sync_cursors",
+        _pk_col(),
+        sa.Column("source_system", sa.String(32), nullable=False),
+        sa.Column(
+            "user_id",
+            UBigInt,
+            sa.ForeignKey(
+                "users.id",
+                ondelete="CASCADE",
+                name="fk_notification_sync_cursors_user_id_users",
+            ),
+            nullable=False,
+        ),
+        sa.Column("cursor", sa.String(255), nullable=False, server_default=""),
+        sa.Column("updated_at", UTCDateTime, nullable=False),
+        sa.UniqueConstraint("source_system", "user_id", name="uk_notif_sync_cursor"),
+        **MYSQL_OPTS,
+    )
+    op.create_index(
+        "ix_notification_sync_cursors_user_id", "notification_sync_cursors", ["user_id"]
+    )
+
+    # 20. compute_application_faq_clicks
+    op.create_table(
+        "compute_application_faq_clicks",
+        sa.Column("question_id", sa.String(40), primary_key=True, nullable=False),
+        sa.Column("click_count", UBigInt, nullable=False, server_default="0"),
+        **MYSQL_OPTS,
+    )
+
 
 def downgrade() -> None:
+    op.drop_table("compute_application_faq_clicks")
+    op.drop_table("notification_sync_cursors")
     op.drop_table("audit_logs")
     op.drop_table("notifications")
     op.drop_table("user_favorites")

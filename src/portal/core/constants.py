@@ -7,18 +7,49 @@ from typing import TypedDict
 ROLES: dict[str, str] = {
     "super_admin": "超级管理员",
     "admin": "系统管理员",
+    "department_lead": "部门负责人",
     "group_lead": "课题组负责人",
     "researcher": "科研人员",
-    "visitor": "普通访客",
 }
 
 ROLE_DESCRIPTIONS: dict[str, str] = {
     "super_admin": "受保护的超级管理员，拥有全部管理权限与全站数据范围。",
     "admin": "人员、角色、配置、文档与审计的完整管理权限；业务页按本人范围。",
+    "department_lead": "部门负责人；本期模块权限与科研人员相同，部门数据范围尚未启用。",
     "group_lead": "预留角色；本期模块权限与科研人员相同，课题组数据范围尚未启用。",
     "researcher": "使用业务平台、个人中心与文档阅读。",
-    "visitor": "预留角色；本期与科研人员相同，只读限制尚未启用。",
 }
+
+# 院统一认证职务编号 → 显示名；仅展示前半段且去掉括号说明。
+JOB_TITLES: dict[str, str] = {
+    "P010": "院党委书记",
+    "A010": "院长",
+    "A030": "其他院领导",
+    "A110": "部门-部长/主任",
+    "A120": "部门-副部长/副主任",
+    "R110": "研究所-所长/主持工作副所长",
+    "R130": "研究所-副所长",
+    "R210": "研究所-研究室主任（含主持工作副主任）",
+    "R150": "研究所-所办主任（含主持工作副主任）",
+    "R160": "研究所-所办副主任",
+    "R215": "研究所-研究室副主任",
+}
+
+# 登录时按职务编号授予门户角色；多编号跨级别时取权限较高者。
+JOB_TITLE_ROLES: dict[str, str] = {
+    "P010": "admin",
+    "A010": "admin",
+    "A030": "admin",
+    "A110": "department_lead",
+    "A120": "department_lead",
+    "R110": "department_lead",
+    "R130": "department_lead",
+    "R210": "group_lead",
+    "R150": "group_lead",
+    "R160": "group_lead",
+    "R215": "group_lead",
+}
+JOB_TITLE_ROLE_PRIORITY: tuple[str, ...] = ("admin", "department_lead", "group_lead")
 
 DEFAULT_MESSAGE_TYPES: list[str] = [
     "任务通知",
@@ -29,8 +60,10 @@ DEFAULT_MESSAGE_TYPES: list[str] = [
 ]
 
 DEFAULT_NEWS_CATEGORIES: tuple[tuple[str, str, int], ...] = (
-    ("news", "新闻", 10),
-    ("notice", "通知", 20),
+    ("notice", "公告", 10),
+    ("training", "培训", 20),
+    ("activity", "活动", 30),
+    ("info", "资讯", 40),
 )
 
 RESEARCH_CAPABILITIES: list[dict[str, str]] = [
