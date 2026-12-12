@@ -1,4 +1,4 @@
-"""幂等初始化与运维引导 CLI（替代原 bootstrap.py 与启动 DDL）。"""
+"""幂等初始化与运维引导 CLI。"""
 
 from __future__ import annotations
 
@@ -11,22 +11,23 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from portal.auth.sso_platforms import resolve_effective_issuer
 from portal.core.config import Settings, get_settings
 from portal.core.constants import (
+    DEFAULT_ABOUT_INTRO,
+    DEFAULT_ABOUT_ORG,
     DEFAULT_MESSAGE_TYPES,
     DEFAULT_NEWS_CATEGORIES,
     DEFAULT_PLATFORMS,
 )
 from portal.core.crypto import hash_password, verify_and_update_password
-from portal.core.db import (
+from portal.core.logging import configure_logging
+from portal.database import (
     dispose_db_engine,
     get_session_factory,
     init_db_engine,
     utcnow_naive,
 )
-from portal.core.logging import configure_logging
-from portal.db.models import (
+from portal.models import (
     AboutPage,
     AuditLog,
     NewsCategory,
@@ -36,7 +37,7 @@ from portal.db.models import (
     User,
     UserAuthIdentity,
 )
-from portal.modules.about.defaults import DEFAULT_INTRO, DEFAULT_ORG
+from portal.services.auth.sso_platforms import resolve_effective_issuer
 
 
 def _initial_platform_urls(code: str, settings: Settings) -> tuple[str, str | None]:
@@ -149,8 +150,8 @@ async def _ensure_about_page(session: AsyncSession) -> bool:
     session.add(
         AboutPage(
             id=1,
-            intro_markdown=DEFAULT_INTRO,
-            org_markdown=DEFAULT_ORG,
+            intro_markdown=DEFAULT_ABOUT_INTRO,
+            org_markdown=DEFAULT_ABOUT_ORG,
             row_version=1,
         )
     )
@@ -244,21 +245,10 @@ async def _ensure_local_password_admin(session: AsyncSession, settings: Settings
         return False
 
     identity = await session.scalar(
-        select(UserAuthIdentity).where(
-            UserAuthIdentity.auth_type == "local_password",
-            UserAuthIdentity.username == username,
-        )
+        select(UserAuthIdentity)
+        .where(UserAuthIdentity.auth_type == "local_password")
+        .order_by(UserAuthIdentity.id)
     )
-    if identity is None:
-        identity = await session.scalar(
-            select(UserAuthIdentity)
-            .join(User, User.id == UserAuthIdentity.user_id)
-            .where(
-                UserAuthIdentity.auth_type == "local_password",
-                User.role_code == "super_admin",
-            )
-            .order_by(User.id)
-        )
 
     if identity is not None:
         user = await session.get(User, identity.user_id)
@@ -388,6 +378,7 @@ async def _cli_bootstrap() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """portal-cli 命令行入口。"""
     parser = argparse.ArgumentParser(prog="portal-cli", description="AI4S 统一门户运维命令行")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", aliases=["bootstrap"], help="幂等初始化默认配置与引导管理员")

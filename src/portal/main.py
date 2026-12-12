@@ -9,31 +9,17 @@ from contextlib import asynccontextmanager
 import structlog
 from asgi_correlation_id import CorrelationIdMiddleware
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import ORJSONResponse
 
 from portal import __version__
-from portal.auth.router import router as auth_router
 from portal.core.config import Settings, get_settings
-from portal.core.db import dispose_db_engine, init_db_engine
 from portal.core.limiter import configure_limiter, extract_client_ip, limiter
 from portal.core.logging import configure_logging, shutdown_es_logging
 from portal.core.redis import close_redis, init_redis
 from portal.core.responses import register_exception_handlers
-from portal.integrations.aistation.router import router as aistation_router
-from portal.integrations.base import close_http_client, init_http_client
-from portal.integrations.datahub.router import router as data_router
-from portal.integrations.dify.router import router as dify_router
-from portal.integrations.dify.service import fetch_agent_snapshot
-from portal.integrations.newapi.router import router as newapi_router
-from portal.integrations.newapi.service import fetch_model_overview
-from portal.integrations.research.router import router as research_router
-from portal.modules.about.router import router as about_router
-from portal.modules.config.router import router as config_router
-from portal.modules.documents.router import router as documents_router
-from portal.modules.news.router import router as news_router
-from portal.modules.personal.router import router as personal_router
-from portal.modules.personal.service import register_personal_overview_hooks
-from portal.modules.users.router import router as users_router
-from portal.modules.web.router import router as web_router
+from portal.database import dispose_db_engine, init_db_engine
+from portal.routers import ALL_ROUTERS
+from portal.services.integrations.base import close_http_client, init_http_client
 
 _QUIET_LOG_PATHS = frozenset({"/healthz", "/api/healthz", "/auth/healthz"})
 _QUIET_LOG_PREFIXES = ("/frontend-assets/", "/sso-assets/")
@@ -75,6 +61,7 @@ def create_app(
     app = FastAPI(
         title="AI4S Portal Backend",
         version=__version__,
+        default_response_class=ORJSONResponse,
         docs_url="/docs" if docs_on else None,
         redoc_url="/redoc" if docs_on else None,
         openapi_url="/openapi.json" if docs_on else None,
@@ -130,22 +117,6 @@ def create_app(
 
     app.add_middleware(CorrelationIdMiddleware)
 
-    register_personal_overview_hooks(
-        model_overview=fetch_model_overview,
-        agent_snapshot=fetch_agent_snapshot,
-    )
-
-    app.include_router(auth_router)
-    app.include_router(config_router)
-    app.include_router(users_router)
-    app.include_router(news_router)
-    app.include_router(about_router)
-    app.include_router(documents_router)
-    app.include_router(personal_router)
-    app.include_router(newapi_router)
-    app.include_router(aistation_router)
-    app.include_router(dify_router)
-    app.include_router(research_router)
-    app.include_router(data_router)
-    app.include_router(web_router)
+    for router in ALL_ROUTERS:
+        app.include_router(router)
     return app
