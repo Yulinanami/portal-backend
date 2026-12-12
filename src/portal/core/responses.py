@@ -5,12 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 import orjson
+import structlog
 from asgi_correlation_id import correlation_id
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from redis.exceptions import RedisError
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import IntegrityError, OperationalError
+
+_logger = structlog.get_logger("portal.exceptions")
 
 
 def current_request_id() -> str:
@@ -124,6 +127,27 @@ def register_exception_handlers(app: FastAPI) -> None:
             code = "UNAUTHENTICATED" if exc.status_code == 401 else "REQUEST_FAILED"
             message = str(detail or "请求失败。")
             data = {"login_url": "/login"} if exc.status_code == 401 else None
+        if exc.status_code >= 500:
+            _logger.error(
+                "http_exception",
+                status_code=exc.status_code,
+                code=code,
+                detail=message,
+            )
+        elif exc.status_code in (403, 429):
+            _logger.warning(
+                "http_exception",
+                status_code=exc.status_code,
+                code=code,
+                detail=message,
+            )
+        else:
+            _logger.debug(
+                "http_exception",
+                status_code=exc.status_code,
+                code=code,
+                detail=message,
+            )
         return error_response(
             code=code,
             message=message,
@@ -138,6 +162,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> Response:
         errors = exc.errors()
         detail = _format_validation_error(errors[0]) if errors else "参数校验失败"
+        _logger.warning("validation_error", status_code=422, detail=detail)
         return error_response(
             code="INVALID_PARAMETERS",
             message=f"请求参数不合法：{detail}",
@@ -145,7 +170,12 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(IntegrityError)
-    async def handle_integrity_error(_request: Request, _exc: IntegrityError) -> Response:
+    async def handle_integrity_error(_request: Request, exc: IntegrityError) -> Response:
+        _logger.warning(
+            "db_integrity_error",
+            status_code=409,
+            error=str(exc.orig or exc),
+        )
         return error_response(
             code="DATA_CONFLICT",
             message="数据唯一约束或关联状态冲突，请刷新后重试。",
@@ -154,8 +184,9 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(OperationalError)
     async def handle_db_operational_error(
-        _request: Request, _exc: OperationalError
+        _request: Request, exc: OperationalError
     ) -> Response:
+        _logger.error("db_operational_error", status_code=503, exc_info=exc)
         return error_response(
             code="DATABASE_UNAVAILABLE",
             message="数据库服务暂时不可用，请稍后重试。",
@@ -163,7 +194,8 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RedisError)
-    async def handle_redis_error(_request: Request, _exc: RedisError) -> Response:
+    async def handle_redis_error(_request: Request, exc: RedisError) -> Response:
+        _logger.error("redis_error", status_code=503, exc_info=exc)
         return error_response(
             code="DATABASE_UNAVAILABLE",
             message="缓存与会话服务暂时不可用，请稍后重试。",
@@ -171,9 +203,19 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RateLimitExceeded)
-    async def handle_rate_limit(_request: Request, _exc: RateLimitExceeded) -> Response:
+    async def handle_rate_limit(_request: Request, exc: RateLimitExceeded) -> Response:
+        _logger.warning("rate_limit_exceeded", status_code=429, detail=str(exc))
         return error_response(
             code="RATE_LIMITED",
             message="操作过于频繁，请稍后再试。",
             status_code=429,
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(_request: Request, exc: Exception) -> Response:
+        _logger.error("unhandled_exception", status_code=500, exc_info=exc)
+        return error_response(
+            code="INTERNAL_ERROR",
+            message="服务器内部错误，请稍后重试。",
+            status_code=500,
         )

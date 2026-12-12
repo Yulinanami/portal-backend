@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import time as monotonic_time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, time, timedelta
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -13,9 +14,10 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 import orjson
+import structlog
 from fastapi import HTTPException
 from redis.exceptions import RedisError
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
+from tenacity import RetryCallState, retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from portal.core.config import Settings, normalize_origin
 from portal.core.crypto import sha256_hex
@@ -24,6 +26,9 @@ from portal.core.redis import RedisHelper
 
 DEFAULT_CONNECT_TIMEOUT = 5.0
 DEFAULT_READ_TIMEOUT = 10.0
+SLOW_UPSTREAM_MS = 2000.0
+
+_logger = structlog.get_logger("portal.integrations")
 
 _shared_clients: dict[bool | int, httpx.AsyncClient] = {}
 _shared_enabled = False
@@ -117,6 +122,12 @@ async def collect_sections(queries: dict[str, Awaitable[Any]]) -> dict[str, dict
     stamp = cst_now_iso()
     for key, val in zip(names, values, strict=True):
         if isinstance(val, HTTPException):
+            _logger.warning(
+                "upstream_section_degraded",
+                section=key,
+                status_code=val.status_code,
+                detail=str(val.detail),
+            )
             sections[key] = {
                 "state": "forbidden" if val.status_code in (401, 403) else "failed",
                 "data": None,
@@ -125,6 +136,12 @@ async def collect_sections(queries: dict[str, Awaitable[Any]]) -> dict[str, dict
                 "as_of": stamp,
             }
         elif isinstance(val, BaseException):
+            _logger.warning(
+                "upstream_section_degraded",
+                section=key,
+                status_code=502,
+                detail=str(val),
+            )
             sections[key] = {
                 "state": "failed",
                 "data": None,
@@ -255,24 +272,75 @@ async def async_http_request(
         "timeout": httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
     }
 
-    async def _do_once() -> httpx.Response:
-        if _shared_enabled:
-            return await _shared_client(verify).request(**request_kwargs)
-        async with httpx.AsyncClient(
-            verify=verify,
-            follow_redirects=False,
-            cookies=CookieJar(policy=_RejectAllCookiesPolicy()),
-            timeout=httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
-        ) as client:
-            return await client.request(**request_kwargs)
+    parsed = urlsplit(url)
+    upstream_host = parsed.netloc
+    upstream_path = parsed.path or "/"
+    method_upper = method.upper()
 
-    if method.upper() == "GET":
+    async def _do_once() -> httpx.Response:
+        started = monotonic_time.perf_counter()
+        try:
+            if _shared_enabled:
+                resp = await _shared_client(verify).request(**request_kwargs)
+            else:
+                async with httpx.AsyncClient(
+                    verify=verify,
+                    follow_redirects=False,
+                    cookies=CookieJar(policy=_RejectAllCookiesPolicy()),
+                    timeout=httpx.Timeout(timeout_seconds, connect=DEFAULT_CONNECT_TIMEOUT),
+                ) as client:
+                    resp = await client.request(**request_kwargs)
+        except httpx.HTTPError as exc:
+            duration_ms = round((monotonic_time.perf_counter() - started) * 1000, 1)
+            _logger.warning(
+                "upstream_request_error",
+                upstream_method=method_upper,
+                upstream_host=upstream_host,
+                upstream_path=upstream_path,
+                duration_ms=duration_ms,
+                error=type(exc).__name__,
+            )
+            raise
+        duration_ms = round((monotonic_time.perf_counter() - started) * 1000, 1)
+        if resp.status_code >= 400 or duration_ms >= SLOW_UPSTREAM_MS:
+            _logger.warning(
+                "upstream_request",
+                upstream_method=method_upper,
+                upstream_host=upstream_host,
+                upstream_path=upstream_path,
+                upstream_status=resp.status_code,
+                duration_ms=duration_ms,
+            )
+        else:
+            _logger.debug(
+                "upstream_request",
+                upstream_method=method_upper,
+                upstream_host=upstream_host,
+                upstream_path=upstream_path,
+                upstream_status=resp.status_code,
+                duration_ms=duration_ms,
+            )
+        return resp
+
+    def _log_retry(state: RetryCallState) -> None:
+        exc = state.outcome.exception() if state.outcome else None
+        _logger.warning(
+            "upstream_request_retry",
+            upstream_method=method_upper,
+            upstream_host=upstream_host,
+            upstream_path=upstream_path,
+            attempt=state.attempt_number,
+            error=type(exc).__name__ if exc else "unknown",
+        )
+
+    if method_upper == "GET":
         @retry(
             stop=stop_after_attempt(2),
             wait=wait_fixed(0.2),
             retry=retry_if_exception_type(
                 (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
             ),
+            before_sleep=_log_retry,
             reraise=True,
         )
         async def _get_with_retry() -> httpx.Response:
@@ -308,7 +376,8 @@ class ScopedUpstreamCache:
     async def _read_cache(self, key: str) -> Any | None:
         try:
             return await self.redis.get_json(key)
-        except RedisError:
+        except RedisError as exc:
+            _logger.warning("upstream_cache_read_error", cache_key=key, error=str(exc))
             return None
 
     async def get_or_fetch(
@@ -327,10 +396,12 @@ class ScopedUpstreamCache:
         if not bypass_cache:
             cached = await self._read_cache(key)
             if cached is not None:
+                _logger.debug("upstream_cache_hit", system=system, scope=scope)
                 return cached
 
         async def _fetch_and_store() -> Any:
             if circuit_breaker and await self.redis.is_breaker_open(system):
+                _logger.warning("upstream_breaker_open", system=system)
                 raise HTTPException(
                     503, f"{system} 服务近期连续故障，已临时熔断降级，请稍后重试。"
                 )
@@ -338,15 +409,25 @@ class ScopedUpstreamCache:
                 value = await fetcher()
             except HTTPException as exc:
                 if circuit_breaker and exc.status_code in (502, 503, 504):
-                    await self.redis.record_upstream_failure(system)
+                    opened = await self.redis.record_upstream_failure(system)
+                    _logger.warning(
+                        "upstream_failure_recorded",
+                        system=system,
+                        status_code=exc.status_code,
+                        breaker_opened=opened,
+                    )
                 raise
             if circuit_breaker:
                 await self.redis.reset_breaker(system)
             if ttl_seconds > 0:
                 try:
                     await self.redis.set_json(key, value, ttl_seconds=ttl_seconds)
-                except (RedisError, TypeError, orjson.JSONEncodeError):
-                    pass
+                except (RedisError, TypeError, orjson.JSONEncodeError) as exc:
+                    _logger.warning(
+                        "upstream_cache_write_error",
+                        system=system,
+                        error=type(exc).__name__,
+                    )
             return value
 
         # 同一缓存键只允许一个调用方回源，其余等待后直接读缓存，避免过期瞬间打穿上游。
@@ -365,8 +446,9 @@ class ScopedUpstreamCache:
                 if cached is not None:
                     return cached
                 return await _fetch_and_store()
-        except RedisError:
+        except RedisError as exc:
             # Redis 不可用时降级为直接回源，不阻塞业务。
+            _logger.warning("upstream_lock_redis_fallback", system=system, error=str(exc))
             return await _fetch_and_store()
 
 

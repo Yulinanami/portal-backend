@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import Annotated, Any
 
+import structlog
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +23,7 @@ from portal.db.models import User
 
 SESSION_COOKIE = "portal_session"
 ADMIN_CSRF_COOKIE = "portal_admin_csrf"
+_logger = structlog.get_logger("portal.auth")
 
 
 def session_redis_key(raw_token: str) -> str:
@@ -97,11 +99,19 @@ async def _resolve_auth_context(
     user, person = bundle
     if user.status != "active" or int(user.authz_revision) != int(sess.get("authz_revision") or -1):
         await redis_helper.delete(key)
+        _logger.warning(
+            "session_revoked",
+            user_id=int(user.id),
+            user_status=user.status,
+            reason="status_or_revision_changed",
+        )
         raise HTTPException(401, "账号状态或权限已变化，请重新登录。")
 
     next_ttl = max(1, min(settings.session_idle_seconds, max_remaining))
     await redis_helper.client.expire(key, next_ttl)
     await release_readonly_session(db)
+
+    structlog.contextvars.bind_contextvars(user_id=int(user.id), role=user.role_code)
 
     return AuthContext(
         user=user,

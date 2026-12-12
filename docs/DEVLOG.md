@@ -397,6 +397,18 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（74 source files）；`uv run pytest -q` 39 passed（35.87s），覆盖 Step 35 与本轮改动。
 - **遗留与下一步**：以下项已排查但未改动，均已记入 `docs/2026-11-29-现有实现复用补查计划.md`，待主人确认后再处理：布尔真值表、`limit` 解析、`read` 筛选、XFF 解析、`_num` 重复。
 
+### `2026-11-30` — Step 37：结构化运行日志全链路埋点与 Docker 内置 Elasticsearch 8.x 接入
+- **完成项**：
+  1. [core/logging.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/logging.py)：升级为 ES 8.x 友好 JSON 格式（`@timestamp`、`service="portal"`、`env`、`request_id`、`ensure_ascii=False`），补齐异常堆栈渲染（`StackInfoRenderer`/`format_exc_info`）、嵌套敏感字段脱敏（`password`/`secret`/`token`/`authorization`/`cookie`/`api_key` 等），收敛 `uvicorn` 日志并压低 `httpx`/`httpcore`/`sqlalchemy.engine` 级别至 `WARNING`；`dev` 自动切换 `ConsoleRenderer`。
+  2. [main.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/main.py) 与 [auth/session.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/session.py)：在 `request_scope_middleware` 补齐 HTTP 访问日志（记录 `method`/`path`/`client_ip`/`status_code`/`duration_ms`，`/healthz` 与静态资源 2xx/3xx 降为 `DEBUG`）与启停日志；鉴权通过后绑定 `user_id`/`role` 到 `structlog.contextvars`，会话失效踢出记录 `warning`。
+  3. [core/responses.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/responses.py)：为全部异常处理器补齐分级日志，并新增未捕获 `Exception` 兜底处理器（记录堆栈并返回统一 500 JSON 封套）。
+  4. [integrations/base.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/integrations/base.py)、[auth/router.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/router.py)、[auth/service.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/auth/service.py)、[cli.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/cli.py)：补齐上游请求耗时/慢请求/重试/熔断/缓存降级/子源降级、本地管理员登录与锁定、OIDC/MSSO 异常、工号变更撤凭据及 CLI bootstrap 日志。
+  5. [docker-compose.yml](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docker-compose.yml)、[docker/fluent-bit/fluent-bit.conf](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docker/fluent-bit/fluent-bit.conf)、[docker/fluent-bit/parsers.conf](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docker/fluent-bit/parsers.conf) 与 [.env.example](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/.env.example)：为 `portal` 配置 `json-file` 轮转，内置单节点 `elasticsearch:8.17.4`（默认国内源 `docker.1ms.run/elasticsearch:8.17.4`、`-Xms512m -Xmx512m`、`portal-es-data` 卷、仅绑定 `127.0.0.1:9200`）与 `fluent-bit:3.2`（默认国内源 `docker.1ms.run/fluent/fluent-bit:3.2`，仅放行 `service == "portal"`，按天写入 `${ES_INDEX_PREFIX}-YYYY.MM.DD`）。
+  6. [tests/test_logging.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/tests/test_logging.py)：新增日志格式、脱敏、访问日志降噪与未捕获 500 兜底单测；同步更新 [docs/01-总体架构与技术方案.md](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/docs/01-总体架构与技术方案.md)。
+- **配置/迁移/接口变更**：无数据库表结构与 HTTP 响应契约变更；`.env.example` 新增 `ES_HOST`/`ES_PORT`/`ES_INDEX_PREFIX`/`ES_JAVA_OPTS`/`ES_TLS`/`ES_TLS_VERIFY`/`ES_USER`/`ES_PASSWORD`。
+- **验证结果**：`uv run ruff check .` 通过（0 errors）；`uv run mypy src` 通过（74 source files，0 issues）；`uv run pytest -v` **41 passed in 27.44s**；`docker compose --env-file .env.example config` 与 `--profile local-db` 编排校验均退出码 0。
+- **遗留与下一步**：启动容器后可通过 `curl http://127.0.0.1:9200/_cat/indices/portal-logs-*?v` 核验日志入库。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>
