@@ -368,24 +368,28 @@ async def fetch_tasks(
     bypass_cache: bool = False,
     max_pages: int = 2,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """读取本人科研任务（按游标续页），返回 `(records, truncated)`。"""
+    """读取科研任务：超级管理员读平台全量，其他角色按本人工号读取。"""
     token = settings.research_token.strip()
+    is_super = user is not None and user.role_code == "super_admin"
     emp = ((user.employee_no if user is not None else None) or "").strip()
-    if not token or not emp:
+    if not token or (not is_super and not emp):
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
     await release_readonly_session(session)
     base = endpoints.get("research") or settings.research_base
+    task_params: dict[str, Any] = (
+        {"scope": "platform"} if is_super else {"scope": "self", "user": emp}
+    )
     res = await fetch_integration_pages(
         system=SYSTEM,
         base_url=base,
         token=token,
         path=f"{BASE_PATH}/tasks",
-        params={"scope": "self", "user": emp},
+        params=task_params,
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bypass_cache,
-        extra_headers={"X-On-Behalf-Of": emp},
+        extra_headers=None if is_super else {"X-On-Behalf-Of": emp},
         max_pages=max_pages,
     )
 
@@ -409,6 +413,59 @@ async def fetch_tasks(
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),
                 "owner": owner_person_id,
+                "url": row.get("detail_url"),
             }
         )
     return records, bool(res.get("truncated"))
+
+
+NOTIFY_LIMIT = 200
+NOTIFY_MAX = 2000
+
+
+async def fetch_notifications(
+    *,
+    session: AsyncSession,
+    user: User,
+    since: str | None,
+    settings: Settings,
+    redis_helper: RedisHelper,
+) -> dict[str, Any] | None:
+    """按游标增量拉取本人科研助手真实通知；未配置令牌或无工号返回 None。"""
+    token = settings.research_token.strip()
+    emp = (user.employee_no or "").strip()
+    if not token or not emp:
+        return None
+    endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
+    base = endpoints.get("research") or settings.research_base
+
+    items: list[dict[str, Any]] = []
+    cursor: str | None = None
+    last_sync_cursor = ""
+    while True:
+        params: dict[str, Any] = {"scope": "authorized", "user": emp, "limit": NOTIFY_LIMIT}
+        if since:
+            params["since"] = since
+        if cursor:
+            params["cursor"] = cursor
+        data = await fetch_integration_json(
+            system=SYSTEM,
+            base_url=base,
+            token=token,
+            path="/integration/v1/notifications",
+            params=params,
+            settings=settings,
+            redis_helper=redis_helper,
+            bypass_cache=True,
+            extra_headers={"X-On-Behalf-Of": emp},
+        )
+        batch = [r for r in (data.get("items") or []) if isinstance(r, dict)]
+        items.extend(batch)
+        if data.get("sync_cursor"):
+            last_sync_cursor = str(data.get("sync_cursor"))
+        next_cursor = data.get("next_cursor")
+        if not next_cursor or not batch or len(items) >= NOTIFY_MAX:
+            break
+        cursor = str(next_cursor)
+    return {"items": items[:NOTIFY_MAX], "cursor": last_sync_cursor}

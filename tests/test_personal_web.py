@@ -73,22 +73,31 @@ async def test_personal_messages_and_operation_logs_scope(
         )
         await s.commit()
 
-    # 普通 admin 只能看自己的操作日志；read-all 空列表标记自己全部未读
+    # 个人中心操作日志：普通 admin 与 super_admin 默认都只看本人操作记录
     ad_headers = await login_as(client, redis_helper, cfg, admin)
     logs_ad = await client.get("/api/v1/operation-logs", headers=ad_headers)
     assert logs_ad.status_code == 200
     assert logs_ad.json()["data"]["total"] == 1
     assert logs_ad.json()["data"]["items"][0]["action"] == "news.create"
 
+    # 管理员菜单审计日志：显式带 scope=audit 时 admin 与 super_admin 均可看全站审计日志
+    audit_ad = await client.get("/api/v1/operation-logs?scope=audit", headers=ad_headers)
+    assert audit_ad.status_code == 200
+    assert audit_ad.json()["data"]["total"] >= 2
+
     read_all = await client.post("/api/v1/messages/read-all", headers=ad_headers, json={})
     assert read_all.status_code == 200
     assert all(m["read"] is True for m in read_all.json()["data"]["items"])
 
-    # super_admin 可看全站操作日志，且自己通知未被影响
+    # super_admin 不带 scope=audit 只看本人；带 scope=audit 看全站，且自己通知未被影响
     sa_headers = await login_as(client, redis_helper, cfg, sadmin)
-    logs_sa = await client.get("/api/v1/operation-logs", headers=sa_headers)
-    assert logs_sa.status_code == 200
-    assert logs_sa.json()["data"]["total"] >= 2
+    logs_sa_self = await client.get("/api/v1/operation-logs", headers=sa_headers)
+    assert logs_sa_self.status_code == 200
+    assert logs_sa_self.json()["data"]["total"] == 1
+
+    logs_sa_audit = await client.get("/api/v1/operation-logs?scope=audit", headers=sa_headers)
+    assert logs_sa_audit.status_code == 200
+    assert logs_sa_audit.json()["data"]["total"] >= 3
 
     sa_msgs = await client.get("/api/v1/messages", headers=sa_headers)
     assert sa_msgs.status_code == 200

@@ -187,6 +187,7 @@ async def fetch_statistics(
             "kind": EVENT_KINDS.get(str(row.get("kind") or ""), str(row.get("kind") or "加工动态")),
             "text": row.get("title") or "",
             "detail": row.get("summary") or "",
+            "url": row.get("object_url") or "",
         }
         for row in (acts_res.get("items") or [])
         if isinstance(row, dict)
@@ -194,10 +195,15 @@ async def fetch_statistics(
 
     as_of = upstream_day(meta.get("as_of")) or cst_today_str()
     missing_fields = ["activities_truncated"] if acts_res.get("truncated") else []
+    raw_storage = stats_res.get("storage_bytes")
+    storage_bytes = (
+        int(raw_storage) if isinstance(raw_storage, (int, float)) and raw_storage >= 0 else None
+    )
     return {
         "current": current,
         "daily": daily,
         "events": events,
+        "storage_bytes": storage_bytes,
         "coverage_from": coverage or None,
         "as_of": as_of,
         "state": "ready",
@@ -207,7 +213,7 @@ async def fetch_statistics(
             "activities": events,
             "type_distribution": stats_res.get("type_distribution") or {},
             "top_by_files": stats_res.get("top_by_files") or [],
-            "storage_bytes": stats_res.get("storage_bytes"),
+            "storage_bytes": storage_bytes,
             "coverage_from": coverage or None,
         },
         "notes": meta.get("notes") or [],
@@ -295,6 +301,8 @@ async def fetch_catalog(
                 "source": "数据知识加工平台",
                 "access": ACCESS_LABELS.get(mode, "需源平台授权"),
                 "status": row.get("status") or "",
+                "url": row.get("detail_url"),
+                "apply_url": row.get("apply_url"),
             }
         )
 
@@ -328,20 +336,24 @@ async def fetch_tasks(
     bypass_cache: bool = False,
     max_pages: int = 3,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """读取本人数据加工任务（按游标续页），返回 `(records, truncated)`。"""
+    """读取数据加工任务：超级管理员读平台全量，其他角色按本人工号读取。"""
     token = settings.datahub_token.strip()
+    is_super = user is not None and user.role_code == "super_admin"
     emp = ((user.employee_no if user is not None else None) or "").strip()
-    if not token or not emp:
+    if not token or (not is_super and not emp):
         return [], False
     endpoints = await resolve_runtime_endpoints(session, settings)
     await release_readonly_session(session)
     base = endpoints.get("data") or settings.effective_datahub_base
+    task_params: dict[str, Any] = (
+        {"scope": "platform"} if is_super else {"scope": "self", "user": emp}
+    )
     res = await fetch_integration_pages(
         system=SYSTEM,
         base_url=base,
         token=token,
         path=f"{BASE_PATH}/tasks",
-        params={"scope": "self", "user": emp},
+        params=task_params,
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bypass_cache,
@@ -368,6 +380,58 @@ async def fetch_tasks(
                 "result": bool(row.get("has_result")),
                 "units": int(row.get("processed_items") or 0),
                 "owner": owner_person_id,
+                "url": row.get("detail_url"),
             }
         )
     return records, bool(res.get("truncated"))
+
+
+NOTIFY_LIMIT = 500
+NOTIFY_MAX = 2000
+
+
+async def fetch_notifications(
+    *,
+    session: AsyncSession,
+    user: User,
+    since: str | None,
+    settings: Settings,
+    redis_helper: RedisHelper,
+) -> dict[str, Any] | None:
+    """按游标增量拉取本人数据加工真实通知；未配置令牌或无工号返回 None。"""
+    token = settings.datahub_token.strip()
+    emp = (user.employee_no or "").strip()
+    if not token or not emp:
+        return None
+    endpoints = await resolve_runtime_endpoints(session, settings)
+    await release_readonly_session(session)
+    base = endpoints.get("data") or settings.effective_datahub_base
+
+    items: list[dict[str, Any]] = []
+    cursor: str | None = None
+    last_sync_cursor = ""
+    while True:
+        params: dict[str, Any] = {"scope": "authorized", "user": emp, "limit": NOTIFY_LIMIT}
+        if since:
+            params["since"] = since
+        if cursor:
+            params["cursor"] = cursor
+        data = await fetch_integration_json(
+            system=SYSTEM,
+            base_url=base,
+            token=token,
+            path="/integration/v1/notifications",
+            params=params,
+            settings=settings,
+            redis_helper=redis_helper,
+            bypass_cache=True,
+        )
+        batch = [r for r in (data.get("items") or []) if isinstance(r, dict)]
+        items.extend(batch)
+        if data.get("sync_cursor"):
+            last_sync_cursor = str(data.get("sync_cursor"))
+        next_cursor = data.get("next_cursor")
+        if not next_cursor or not batch or len(items) >= NOTIFY_MAX:
+            break
+        cursor = str(next_cursor)
+    return {"items": items[:NOTIFY_MAX], "cursor": last_sync_cursor}

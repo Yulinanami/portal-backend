@@ -22,6 +22,7 @@ from portal.modules.personal.service import (
     mark_messages_read,
     personal_overview_payload,
     query_operation_logs,
+    sync_user_messages,
 )
 
 router = APIRouter()
@@ -68,18 +69,26 @@ async def personal_home(
     redis_helper: CacheRedis,
     scope: str = "",
 ) -> Response:
-    msgs = await list_user_messages(
-        db,
-        user_id=auth.user.id,
-        owner_person_id=str(auth.person["id"]),
-    )
+    bypass = bool(getattr(request.state, "bypass_cache", False))
     records = await fetch_personal_records(
         session=db,
         user=auth.user,
         scope=scope.strip(),
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass,
+    )
+    await sync_user_messages(
+        db,
+        user=auth.user,
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bypass,
+    )
+    msgs = await list_user_messages(
+        db,
+        user_id=auth.user.id,
+        owner_person_id=str(auth.person["id"]),
     )
     return ok_response(
         {
@@ -117,8 +126,11 @@ async def personal_overview(
 
 @router.get("/api/v1/messages")
 async def get_messages(
+    request: Request,
     auth: CurrentUser,
     db: DBSession,
+    settings: AppSettings,
+    redis_helper: CacheRedis,
     kind: str = "",
     read: str = "",
     page: int = 1,
@@ -126,6 +138,13 @@ async def get_messages(
 ) -> Response:
     if read not in ("", "全部", "true", "false", "read", "unread", "已读", "未读"):
         raise HTTPException(400, "已读筛选不正确。")
+    await sync_user_messages(
+        db,
+        user=auth.user,
+        settings=settings,
+        redis_helper=redis_helper,
+        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+    )
     data = await list_user_messages_page(
         db,
         user_id=auth.user.id,
@@ -177,6 +196,8 @@ async def read_single_message(
 async def get_operation_logs(
     auth: CurrentUser,
     db: DBSession,
+    scope: str = "",
+    audit: str = "",
     action: str = "",
     result: str = "",
     q: str = "",
@@ -187,6 +208,8 @@ async def get_operation_logs(
         db,
         actor=auth.user,
         owner_person_id=str(auth.person["id"]),
+        scope=scope,
+        audit=audit,
         action=action.strip(),
         result_filter=result.strip(),
         q=q.strip(),

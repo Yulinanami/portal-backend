@@ -326,7 +326,8 @@ async def test_research_and_datahub_configured_integration_endpoints(
                     request=req,
                 )
             if parsed.path == "/integration/v1/research/tasks":
-                assert hdrs.get("x-on-behalf-of")
+                if qs.get("scope") != ["platform"]:
+                    assert hdrs.get("x-on-behalf-of")
                 return httpx.Response(
                     200,
                     json={
@@ -427,6 +428,12 @@ async def test_research_and_datahub_configured_integration_endpoints(
                     },
                     request=req,
                 )
+            if req.url.path == "/integration/v1/notifications":
+                return httpx.Response(
+                    200,
+                    json={"items": [], "sync_cursor": ""},
+                    request=req,
+                )
         raise AssertionError(f"Unexpected integration URL: {method} {url}")
 
     monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
@@ -509,22 +516,27 @@ async def test_research_and_datahub_configured_integration_endpoints(
     assert any(q.get("from") == ["2026-11-16"] for q in res_stat_qs)
 
     recorded_qs.clear()
+    # 无工号的 super_admin 走全平台口径（不再因为无工号报 missing_employee_no）
     sa_rec = await client.get("/api/v1/personal/records?refresh=1", headers=sa_hdrs)
     assert sa_rec.status_code == 200
-    assert sa_rec.json()["data"]["scope"] == "self"
-    assert sa_rec.json()["data"]["state"] == "missing_employee_no"
+    assert sa_rec.json()["data"]["scope"] == "platform"
+    assert sa_rec.json()["data"]["state"] == "ready"
     sa_plat = await client.get("/api/v1/personal/records?scope=platform", headers=sa_hdrs)
-    assert sa_plat.status_code == 400
+    assert sa_plat.status_code == 200
     sa_home = await client.get("/api/v1/personal/home?refresh=1", headers=sa_hdrs)
     assert sa_home.status_code == 200
-    assert sa_home.json()["data"]["state"] == "missing_employee_no"
+    assert sa_home.json()["data"]["state"] == "ready"
     sa_pers = await client.get("/api/v1/personal/overview?days=7&refresh=1", headers=sa_hdrs)
     assert sa_pers.status_code == 200
-    assert sa_pers.json()["data"]["actual_scope"] == "self"
+    assert sa_pers.json()["data"]["actual_scope"] == "platform"
     assert sa_pers.json()["data"]["newapi"]["scope"] == "platform"
     assert sa_pers.json()["data"]["dify"]["scope"] == "authorized"
-    assert sa_pers.json()["data"]["research"]["state"] == "missing_employee_no"
-    assert not any(path.endswith("/tasks") for path, _ in recorded_qs)
+    assert sa_pers.json()["data"]["research"]["scope"] == "platform"
+    assert sa_pers.json()["data"]["research"]["state"] == "ready"
+    assert any(
+        path.endswith("/tasks") and q.get("scope") == ["platform"]
+        for path, q in recorded_qs
+    )
 
 
 async def test_datahub_catalog_truncated_preserves_upstream_total(
