@@ -2,71 +2,39 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from email_validator import EmailNotValidError, validate_email
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    EmailStr,
+    Field,
+    model_validator,
+)
 
+from portal.core.security import clean_email
 from portal.schemas.auth import PersonResponse
-
-
-def _clean_email(value: str | None) -> str:
-    text = str(value or "").strip()
-    if text.casefold() in {"", "null", "none", "nil", "undefined", "nan", "-"}:
-        return ""
-    return text
+from portal.schemas.common import PaginationQuery
 
 
 class PersonCreate(BaseModel):
     """创建或更新人员请求；超级管理员禁分配拦截（403）由 service 负责。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    code: str = Field(description="工号，1–64 字符")
-    name: str = Field(description="姓名，1–120 字符")
-    email: str = Field(default="", description="邮箱地址（可选）")
-    department: str = Field(default="", description="部门名称")
-    group: str = Field(default="", description="课题组名称（填写时须同时填写部门）")
+    code: str = Field(min_length=1, max_length=64, description="工号，1–64 字符")
+    name: str = Field(min_length=1, max_length=120, description="姓名，1–120 字符")
+    email: Annotated[
+        Annotated[EmailStr, Field(max_length=254)] | Literal[""],
+        BeforeValidator(clean_email),
+    ] = Field(default="", description="邮箱地址（可选）")
+    department: str = Field(default="", max_length=120, description="部门名称")
+    group: str = Field(
+        default="", max_length=120, description="课题组名称（填写时须同时填写部门）"
+    )
     role: Literal["超级管理员", "系统管理员", "科研人员"] = Field(description="门户角色显示名")
     status: Literal["启用", "停用"] = Field(description="账号状态")
-
-    @field_validator("code")
-    @classmethod
-    def _validate_code(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not (1 <= len(cleaned) <= 64):
-            raise ValueError("工号不能为空且不能超过 64 字符。")
-        return cleaned
-
-    @field_validator("name")
-    @classmethod
-    def _validate_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not (1 <= len(cleaned) <= 120):
-            raise ValueError("姓名不能为空且不能超过 120 字符。")
-        return cleaned
-
-    @field_validator("email")
-    @classmethod
-    def _validate_email_value(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) > 254:
-            raise ValueError("邮箱长度不能超过 254 字符。")
-        cleaned = _clean_email(cleaned)
-        if cleaned:
-            try:
-                validate_email(cleaned, check_deliverability=False)
-            except EmailNotValidError as exc:
-                raise ValueError("邮箱格式不正确。") from exc
-        return cleaned
-
-    @field_validator("department", "group")
-    @classmethod
-    def _validate_org_text(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) > 120:
-            raise ValueError("部门或课题组名称不能超过 120 字符。")
-        return cleaned
 
     @model_validator(mode="after")
     def _validate_group_requires_department(self) -> PersonCreate:
@@ -79,7 +47,7 @@ class PersonUpdate(PersonCreate):
     """编辑人员请求体。"""
 
 
-class PeopleQuery(BaseModel):
+class PeopleQuery(PaginationQuery):
     """人员分页筛选查询参数。"""
 
     q: str = Field(default="", description="姓名、工号或邮箱关键词")
@@ -87,8 +55,6 @@ class PeopleQuery(BaseModel):
     group: str = Field(default="", description="课题组名称筛选")
     role: str = Field(default="", description="角色名称筛选")
     status: str = Field(default="", description="账号状态筛选：启用 / 停用")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class PeopleListResponse(BaseModel):

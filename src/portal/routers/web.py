@@ -36,7 +36,7 @@ from portal.services.auth.session import (
 from portal.services.news import get_public_article, is_archived_article
 from portal.services.web import build_bootstrap_payload, inject_boot_into_html
 
-router = APIRouter()
+router = APIRouter(tags=["web"])
 
 _CLIENT_LOG_MAX_BODY = 64 * 1024
 _CLIENT_LOG_MAX_BATCH = 50

@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 import structlog
 from asgi_correlation_id import CorrelationIdMiddleware
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import ORJSONResponse
 
 from portal import __version__
 from portal.core.config import Settings, get_settings
@@ -61,7 +60,6 @@ def create_app(
     app = FastAPI(
         title="AI4S Portal Backend",
         version=__version__,
-        default_response_class=ORJSONResponse,
         docs_url="/docs" if docs_on else None,
         redoc_url="/redoc" if docs_on else None,
         openapi_url="/openapi.json" if docs_on else None,

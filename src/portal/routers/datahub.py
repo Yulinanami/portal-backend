@@ -15,10 +15,9 @@ from portal.schemas.datahub import (
     DataStatisticsResponse,
 )
 from portal.services.auth.session import AppSettings, CacheRedis, CurrentUser, DBSession
-from portal.services.integrations.base import requested_days
 from portal.services.integrations.datahub import fetch_catalog, fetch_statistics
 
-router = APIRouter()
+router = APIRouter(tags=["data"])
 
 
 @router.get("/api/v1/data/statistics", response_model=ApiResponse[DataStatisticsResponse])
@@ -35,7 +34,7 @@ async def data_statistics(
         session=db,
         user=auth.user,
         scope=query.scope.strip(),
-        days=requested_days(query.days),
+        days=query.days,
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),

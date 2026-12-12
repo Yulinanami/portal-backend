@@ -850,8 +850,6 @@ async def fetch_agents_list(
     bypass_cache: bool = False,
 ) -> tuple[AgentListResponse, dict[str, Any]]:
     """分页筛选智能体应用目录。"""
-    if query.section not in ("published", "mine", "visible"):
-        raise HTTPException(400, "智能体目录范围不正确。")
     client = await build_dify_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )

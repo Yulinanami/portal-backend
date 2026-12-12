@@ -29,7 +29,7 @@ from portal.services.documents import (
     save_single_document,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["documents"])
 
 
 @router.get("/api/v1/documents", response_model=ApiResponse[DocumentListResponse])

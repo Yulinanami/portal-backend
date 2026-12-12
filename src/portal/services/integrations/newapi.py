@@ -7,7 +7,6 @@ import io
 from datetime import datetime, timedelta
 from http.cookies import SimpleCookie
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 import orjson
@@ -22,7 +21,7 @@ from portal.core.config import (
     normalize_origin,
 )
 from portal.core.crypto import TokenCipher, sha256_hex
-from portal.core.pagination import parse_page_args, slice_page_items
+from portal.core.pagination import slice_page_items
 from portal.core.redis import RedisHelper
 from portal.database import CST, release_readonly_session, utcnow_naive
 from portal.models import User, UserPlatformCredential
@@ -604,9 +603,6 @@ async def fetch_model_overview(
     bypass_cache: bool = False,
 ) -> tuple[ModelOverviewResponse, dict[str, Any]]:
     """查询个人或全站模型用量概览。"""
-    if query.days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-
     client = await build_newapi_client(
         session,
         user=user,
@@ -789,9 +785,6 @@ async def fetch_model_dashboard(
     bypass_cache: bool = False,
 ) -> tuple[ModelDashboardResponse, dict[str, Any]]:
     """查询模型服务驾驶舱（站点状态、服务质量与管理员全站汇总）。"""
-    if query.days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-
     client = await build_newapi_client(
         session,
         user=user,
@@ -804,7 +797,7 @@ async def fetch_model_dashboard(
         payload, _ = await client.request(path, params=p, cache_scope="public")
         return payload
 
-    if query.site.lower() in ("1", "true"):
+    if query.site:
         site_sections = await collect_sections({"site": _pub_get("/api/status")})
         return (
             ModelDashboardResponse(sections=site_sections, history=None, token_history=None),
@@ -967,7 +960,7 @@ async def fetch_model_dashboard(
         )
         return model_out, build_meta("newapi", scope="authorized", missing=missing)
 
-    if query.calls.lower() in ("1", "true"):
+    if query.calls:
         q_sec = sections.get("quality")
         q_data = q_sec.data if q_sec is not None and q_sec.state == "ready" else None
         inner = q_data.get("data") if isinstance(q_data, dict) else None
@@ -1028,9 +1021,7 @@ async def fetch_model_catalog(
     bypass_cache: bool = False,
 ) -> tuple[ModelCatalogResponse, dict[str, Any]]:
     """分页筛选模型价格目录及个人可用模型。"""
-    scope = query.catalog_scope or "pricing"
-    if scope not in ("pricing", "available"):
-        raise HTTPException(400, "模型目录范围不正确。")
+    scope = query.catalog_scope
 
     client = await build_newapi_client(
         session,
@@ -1153,8 +1144,6 @@ def _build_log_params(query: ModelLogsQuery) -> dict[str, Any]:
     if model not in ("", "all"):
         out["model_name"] = model
     status = query.status or "all"
-    if status not in ("", "all", "成功", "失败"):
-        raise HTTPException(400, "调用结果筛选不正确。")
     if status not in ("", "all"):
         out["type"] = 2 if status == "成功" else 5
     return out
@@ -1208,7 +1197,7 @@ async def fetch_model_logs(
     if not admin_scope and not emp:
         raise HTTPException(400, "当前账号缺少工号，无法读取模型平台日志。")
 
-    page, size = parse_page_args(query.page, query.page_size)
+    page, size = query.page, query.page_size
     upstream_q: dict[str, Any] = {**_build_log_params(query), "p": page, "page_size": size}
     if not admin_scope:
         upstream_q["username"] = emp
@@ -1307,7 +1296,7 @@ async def list_model_keys(
     client = await build_newapi_client(
         session, user=user, settings=settings, redis_helper=redis_helper, bypass_cache=True
     )
-    p, size = parse_page_args(page, page_size)
+    p, size = page, page_size
     try:
         await client.verify_personal_token(use_cache=False)
         res = await client.personal_get_or_post(
@@ -1393,20 +1382,18 @@ async def reveal_model_key(
     *,
     session: AsyncSession,
     user: User,
-    key_id: str,
+    key_id: int,
     settings: Settings,
     redis_helper: RedisHelper,
 ) -> tuple[ModelKeyRevealResponse, dict[str, Any]]:
     """揭示指定 API 密钥明文。"""
-    if not key_id.isdecimal():
-        raise HTTPException(400, "密钥ID必须是数字。")
     client = await build_newapi_client(
         session, user=user, settings=settings, redis_helper=redis_helper, bypass_cache=True
     )
     try:
         await client.verify_personal_token(use_cache=False)
         resp = await client.personal_get_or_post(
-            f"/api/token/{quote(key_id, safe='')}/key",
+            f"/api/token/{key_id}/key",
             method="POST",
             use_cache=False,
         )

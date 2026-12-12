@@ -647,9 +647,6 @@ async def fetch_dashboard_rankings(
     bypass_cache: bool = False,
 ) -> tuple[ComputeRankingsResponse, dict[str, Any]]:
     """查询算力按课题组或部门维度的用时排行。"""
-    if scope not in ("department", "group"):
-        raise HTTPException(400, "排行范围不正确。")
-
     if scope == "department":
         return (
             ComputeRankingsResponse(
@@ -1263,15 +1260,8 @@ async def fetch_personal_aistation(
     emp = (user.employee_no or "").strip()
     if not is_super and not emp:
         raise HTTPException(400, "当前账号缺少工号，无法按本人范围查询 AIStation。")
-    limit = max(1, min(20, int(query.limit)))
-    default_days = (
-        query.days
-        if (query.from_date.strip() or query.to.strip())
-        else (query.days if query.days in (7, 30) else 30)
-    )
-    if not (query.from_date.strip() or query.to.strip()) and query.days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-
+    limit = query.limit
+    default_days = query.days
     resolved_days, start_ms, end_ms, period_label = _parse_personal_time_range(
         query.from_date, query.to, default_days
     )

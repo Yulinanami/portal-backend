@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import orjson
 from fastapi import HTTPException
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -188,14 +187,10 @@ async def build_config_and_platforms(
         library_revision=int(sys_row.manual_library_version),
     )
     try:
-        snapshot = orjson.loads(
-            orjson.dumps(
-                {
-                    "config": config_data.model_dump(),
-                    "items": [card.model_dump() for card in card_items],
-                }
-            )
-        )
+        snapshot = {
+            "config": config_data.model_dump(mode="json"),
+            "items": [card.model_dump(mode="json") for card in card_items],
+        }
         await redis_helper.set_json(
             CONFIG_SNAPSHOT_KEY,
             snapshot,

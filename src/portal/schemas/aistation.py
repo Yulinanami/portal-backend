@@ -2,43 +2,41 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from portal.schemas.common import UpstreamSection
+from portal.schemas.common import DaysWindow, PaginationQuery, UpstreamSection
 
 
 class ComputeResourcesQuery(BaseModel):
     """管理员算力资源总览查询参数。"""
 
-    days: int = Field(default=7, description="统计天数，仅支持 7 或 30")
+    days: DaysWindow = Field(default=DaysWindow.SEVEN, description="统计天数，仅支持 7 或 30")
     gpu_model: str = Field(default="all", description="按加速卡型号筛选")
 
 
 class ComputeRankingsQuery(BaseModel):
     """管理员算力用时排行查询参数。"""
 
-    days: int = Field(default=7, description="统计天数，仅支持 7 或 30")
-    scope: str = Field(default="department", description="排行视角：department / group")
+    days: DaysWindow = Field(default=DaysWindow.SEVEN, description="统计天数，仅支持 7 或 30")
+    scope: Literal["department", "group"] = Field(
+        default="department", description="排行视角：department / group"
+    )
 
 
-class ComputeListQuery(BaseModel):
+class ComputeListQuery(PaginationQuery):
     """算力任务或推理服务列表查询参数。"""
 
     q: str = Field(default="", description="名称关键词筛选")
     status: str = Field(default="", description="状态筛选")
     kind: str = Field(default="", description="任务类型筛选：training / development / workflow")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
-class ComputeImagesQuery(BaseModel):
+class ComputeImagesQuery(PaginationQuery):
     """算力镜像列表查询参数。"""
 
     q: str = Field(default="", description="镜像名称或描述关键词")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class ComputeJobDetailQuery(BaseModel):
@@ -52,10 +50,12 @@ class PersonalComputeQuery(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    days: int = Field(default=30, description="统计天数，仅支持 7 或 30（自定义区间除外）")
+    days: DaysWindow = Field(
+        default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30（自定义区间除外）"
+    )
     from_date: str = Field(default="", alias="from", description="自定义开始日期（YYYY-MM-DD）")
     to: str = Field(default="", description="自定义结束日期（YYYY-MM-DD）")
-    limit: int = Field(default=20, description="返回近期任务条数上限（1–20）")
+    limit: int = Field(default=20, ge=1, le=20, description="返回近期任务条数上限（1–20）")
 
 
 class ComputeJobCountsResponse(BaseModel):
@@ -95,14 +95,14 @@ class ComputeJobItemResponse(BaseModel):
     owner: str = Field(description="归属用户名/工号")
     ownerName: str = Field(description="归属人显示名")
     group: str = Field(description="资源组/队列")
-    cpu: Any = Field(default=None, description="CPU 核数")
-    gpu: Any = Field(default=None, description="加速卡数")
+    cpu: int | float | str | None = Field(default=None, description="CPU 核数")
+    gpu: int | float | str | None = Field(default=None, description="加速卡数")
     cardModel: str = Field(description="加速卡型号")
     environment: str = Field(description="运行环境/框架")
     image: str = Field(description="使用镜像")
     queue: str = Field(description="队列名称")
-    priority: Any = Field(default=None, description="优先级")
-    runtime: Any = Field(default=None, description="运行时长")
+    priority: int | str | None = Field(default=None, description="优先级")
+    runtime: int | float | str | None = Field(default=None, description="运行时长")
     created: str = Field(description="创建时间（北京时间）")
     updated: str = Field(description="更新时间（北京时间）")
 
@@ -206,9 +206,9 @@ class ComputeServiceItemResponse(BaseModel):
     model: str = Field(description="模型标签")
     version: str = Field(description="版本号")
     state: str = Field(description="部署状态")
-    replicas: Any = Field(default=None, description="副本数")
-    cpu: Any = Field(default=None, description="CPU 规格")
-    gpu: Any = Field(default=None, description="GPU 卡数")
+    replicas: int | str | None = Field(default=None, description="副本数")
+    cpu: int | float | str | None = Field(default=None, description="CPU 规格")
+    gpu: int | float | str | None = Field(default=None, description="GPU 卡数")
     engine: str = Field(description="推理引擎")
     entry_state: str = Field(description="入口状态")
     owner: str = Field(description="归属人")
@@ -264,7 +264,7 @@ class ComputePodItemResponse(BaseModel):
     state: str = Field(description="Pod 状态")
     node: str = Field(description="所在节点")
     gpuIds: str = Field(description="分配 GPU ID")
-    memory: Any = Field(default=None, description="内存规格")
+    memory: int | float | str | None = Field(default=None, description="内存规格")
 
 
 class ComputeJobSectionResponse(BaseModel):

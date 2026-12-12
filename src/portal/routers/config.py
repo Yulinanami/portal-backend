@@ -18,7 +18,7 @@ from portal.services.auth.session import (
 )
 from portal.services.config import build_config_and_platforms, save_admin_settings
 
-router = APIRouter()
+router = APIRouter(tags=["config"])
 
 
 @router.get("/api/v1/platforms", response_model=ApiResponse[PlatformsResponse])

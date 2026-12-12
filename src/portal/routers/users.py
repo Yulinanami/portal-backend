@@ -30,7 +30,7 @@ from portal.services.users import (
     unbind_person_identity,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["users"])
 
 
 @router.get("/api/v1/admin/people", response_model=ApiResponse[PeopleListResponse])

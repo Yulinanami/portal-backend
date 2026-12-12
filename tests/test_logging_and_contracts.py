@@ -8,8 +8,12 @@ from typing import Any
 import httpx
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from portal.core.config import Settings
+from portal.core.redis import RedisHelper
 from portal.routers import ALL_ROUTERS
+from tests.conftest import issue_auth_headers, make_user
 
 # 明确声明非 JSON 响应（HTML 视图、302 跳转、静态资源、图片二进制、CSV 导出）的路由路径
 _NON_JSON_PATHS = frozenset(
@@ -60,6 +64,7 @@ def test_every_json_route_declares_response_model_and_typed_queries() -> None:
 
     for router in ALL_ROUTERS:
         assert isinstance(router, APIRouter)
+        assert router.tags, f"路由模块未声明 tags: {router}"
         for route in router.routes:
             if not isinstance(route, APIRoute):
                 continue
@@ -119,3 +124,54 @@ async def test_response_validation_error_returns_500_envelope(
     assert resp.status_code == 500
     body = resp.json()
     assert body["code"] == "INTERNAL_ERROR"
+
+
+async def test_openapi_tags_and_pydantic_422_validation(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    fake_redis: RedisHelper,
+    test_settings: Settings,
+) -> None:
+    spec = (await client.get("/openapi.json")).json()
+    path_tags = {
+        tag
+        for methods in spec.get("paths", {}).values()
+        for op in methods.values()
+        if isinstance(op, dict)
+        for tag in op.get("tags", [])
+    }
+    assert {
+        "auth",
+        "config",
+        "users",
+        "news",
+        "about",
+        "documents",
+        "personal",
+        "web",
+        "model",
+        "compute",
+        "agent",
+        "research",
+        "data",
+    }.issubset(path_tags)
+
+    user = await make_user(db_session, employee_no="E9001", role_code="admin", name="契约校验")
+    cookies, headers = await issue_auth_headers(fake_redis, user, test_settings)
+
+    bad_page = await client.get("/api/v1/news?page=0")
+    assert bad_page.status_code == 422
+    assert bad_page.json()["code"] == "INVALID_PARAMETERS"
+
+    bad_days = await client.get("/api/v1/model/overview?days=15", cookies=cookies)
+    assert bad_days.status_code == 422
+
+    bad_read = await client.get("/api/v1/messages?read=invalid", cookies=cookies)
+    assert bad_read.status_code == 422
+
+    bad_key_id = await client.post(
+        "/api/v1/model/keys/not-a-number/reveal",
+        cookies=cookies,
+        headers=headers,
+    )
+    assert bad_key_id.status_code == 422

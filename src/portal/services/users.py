@@ -12,7 +12,6 @@ from sqlalchemy.orm import selectinload
 
 from portal.core.config import Settings
 from portal.core.constants import ROLE_DESCRIPTIONS, ROLES
-from portal.core.pagination import parse_page_args
 from portal.core.security import assert_version
 from portal.database import utcnow_naive
 from portal.models import (
@@ -47,7 +46,7 @@ async def list_people(
     query: PeopleQuery,
 ) -> PeopleListResponse:
     """服务端筛选与分页：关键字、部门、课题组、角色、状态全部下推到 SQL。"""
-    p, s = parse_page_args(query.page, query.page_size, default_size=20, max_size=100)
+    p, s = query.page, query.page_size
 
     conds: list[Any] = []
     keyword = query.q.strip()

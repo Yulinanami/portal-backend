@@ -415,6 +415,15 @@
 - **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（75 source files，0 issues）；`uv run pytest -v` **16 passed in 2.92s**（涵盖契约断言、OpenAPI Schema、认证会话、各业务模块 CRUD、上游集成与 Alembic SQLite 迁移）；确认 `../portal-project` 未被改动。
 - **遗留与下一步**：无。
 
+### `2026-12-13` — Step 39：彻底清除重复造轮子与对齐 FastAPI / Pydantic 原生能力
+- **完成项**：
+  1. `schemas/` 全面收敛：[common.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/common.py) 统一收拢 `BlankNone`/`BlankFalse`/`BlankZero`/`BlankTrue`、`DaysWindow(IntEnum)` 与 `PaginationQuery(ge=1, le=100)`；[about.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/about.py)、[news.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/news.py)、[users.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/users.py)、[documents.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/documents.py)、[config.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/config.py)、[personal.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/personal.py)、[aistation.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/aistation.py)、[newapi.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/newapi.py)、[dify.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/dify.py)、[datahub.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/datahub.py)、[research.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/schemas/research.py) 删除全部 17 处手写 `@field_validator` 与重复 `clean_email`（统一归口 `core/security.py`），全面改用 `ConfigDict(str_strip_whitespace=True, from_attributes=True)`、`Field(min_length/max_length/pattern/ge/le)`、`Literal`、`EmailStr` 与 `TypeAdapter(AnyHttpUrl)`。
+  2. 框架与库原生化：[main.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/main.py) 移除已弃用的 `ORJSONResponse`；[core/responses.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/responses.py) 改用 `JSONResponse`；[core/pagination.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/core/pagination.py) 删除手写 `parse_page_args` 仅保留纯切片；[services/config.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/services/config.py) 移除冗余 `orjson.loads(orjson.dumps(...))` 改用 `model_dump(mode="json")`；[services/auth/msso.py](file:///d:/myprojects/开源平台调研计划/demo/portal-backend/src/portal/services/auth/msso.py) 改用 `httpx.URL.copy_merge_params` 与共享 `async_http_request`。
+  3. 路由与服务收口：全部 13 个 `routers/*.py` 补齐领域 `tags`，`news.py`/`auth.py`/`newapi.py` 改用 `Header()`、`Cookie()`、`Path(ge=1)`，各 `services/*.py` 移除与模型重复的 `days`/布尔/枚举/`page`/`key_id` 手写检查并删掉废弃 `requested_days`。
+- **配置/迁移/接口变更**：无数据库表结构与环境变量变更；分页越界、非法 `days`、非法 `read` 与非数字 `key_id` 由 FastAPI/Pydantic 原生统一返回 `422 INVALID_PARAMETERS`；OpenAPI 按模块分组暴露全部 13 个 tag。
+- **验证结果**：`uv run ruff check .` 通过；`uv run mypy src` 通过（75 source files，0 issues）；`uv run pytest -v` **17 passed in 3.70s**（`FastAPIDeprecationWarning` 归零）；`../portal-project` 未被改动。
+- **遗留与下一步**：无。
+
 ### 更新模板（后续步骤完成时按此格式追加）
 ```markdown
 ### `YYYY-MM-DD` — Step X：<阶段标题>

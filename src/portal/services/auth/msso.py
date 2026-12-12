@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlencode
 
 import httpx
 
 from portal.core.config import Settings
 from portal.services.auth.service import parse_job_title_codes
+from portal.services.integrations.base import async_http_request
 
 
 class MSSOError(RuntimeError):
@@ -26,8 +26,11 @@ def build_msso_authorize_url(settings: Settings, *, redirect_uri: str, state: st
     ):
         raise MSSOError("统一身份认证尚未配置，请填写根目录 .env 中的 SSO_APPID 和 SSO_SECRET。")
     base = settings.sso_base.strip().rstrip("/")
-    query = urlencode({"appid": appid, "redirect_url": redirect_uri, "state": state})
-    return f"{base}/msso/authorize?{query}"
+    return str(
+        httpx.URL(f"{base}/msso/authorize").copy_merge_params(
+            {"appid": appid, "redirect_url": redirect_uri, "state": state}
+        )
+    )
 
 
 async def exchange_msso_claims(
@@ -45,10 +48,14 @@ async def exchange_msso_claims(
                 resp.raise_for_status()
                 data = resp.json()
             else:
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                    resp = await client.post(url, json=body)
-                    resp.raise_for_status()
-                    data = resp.json()
+                resp = await async_http_request(
+                    method="POST",
+                    url=url,
+                    json_body=body,
+                    timeout_seconds=8.0,
+                )
+                resp.raise_for_status()
+                data = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise MSSOError(f"请求院网 MSSO 失败：{exc}") from exc
         if not isinstance(data, dict):

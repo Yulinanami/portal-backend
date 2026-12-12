@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+from enum import IntEnum
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 DataT = TypeVar("DataT")
+
+# 前端表单会把未填写的数字/开关提交为空串，在模型边界统一归一。
+BlankNone = BeforeValidator(lambda value: None if value == "" else value)
+BlankFalse = BeforeValidator(lambda value: False if value == "" else value)
+BlankZero = BeforeValidator(lambda value: 0 if value == "" else value)
+BlankTrue = BeforeValidator(lambda value: True if value == "" else value)
+
+class DaysWindow(IntEnum):
+    """看板统计时间窗口枚举（仅支持 7 天或 30 天）。"""
+
+    SEVEN = 7
+    THIRTY = 30
+
+
+class PaginationQuery(BaseModel):
+    """通用分页查询参数基类（越界由 FastAPI/Pydantic 原生返回 422）。"""
+
+    page: int = Field(default=1, ge=1, description="页码（>= 1）")
+    page_size: int = Field(default=20, ge=1, le=100, description="每页条数（1–100）")
 
 
 class ApiMeta(BaseModel):

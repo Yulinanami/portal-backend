@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from portal.schemas.common import UpstreamSection
+from portal.schemas.common import BlankFalse, DaysWindow, PaginationQuery, UpstreamSection
 
 
 class ModelCredentialBind(BaseModel):
@@ -30,23 +30,23 @@ class ModelOverviewQuery(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    days: int = Field(default=30, description="统计天数，仅支持 7 或 30")
+    days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
     from_date: str = Field(default="", alias="from", description="起始日期（YYYY-MM-DD）")
     to: str = Field(default="", description="结束日期（YYYY-MM-DD）")
     model_id: str = Field(default="", description="按模型 ID 筛选")
     model: str = Field(default="", description="按模型名称筛选")
 
 
-class ModelCatalogQuery(BaseModel):
+class ModelCatalogQuery(PaginationQuery):
     """模型目录查询参数。"""
 
-    catalog_scope: str = Field(default="pricing", description="目录范围：pricing / available")
+    catalog_scope: Literal["pricing", "available"] = Field(
+        default="pricing", description="目录范围：pricing / available"
+    )
     q: str = Field(default="", description="模型名称或描述关键词")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
-class ModelLogsQuery(BaseModel):
+class ModelLogsQuery(PaginationQuery):
     """模型调用日志查询参数。"""
 
     model_config = ConfigDict(populate_by_name=True)
@@ -55,25 +55,28 @@ class ModelLogsQuery(BaseModel):
     to: str = Field(default="", description="结束日期（YYYY-MM-DD）")
     model_id: str = Field(default="", description="按模型 ID 筛选")
     model: str = Field(default="", description="按模型名称筛选")
-    status: str = Field(default="all", description="调用结果筛选：all / 成功 / 失败")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
+    status: Literal["", "all", "成功", "失败"] = Field(
+        default="all", description="调用结果筛选：all / 成功 / 失败"
+    )
 
 
-class ModelKeysQuery(BaseModel):
+class ModelKeysQuery(PaginationQuery):
     """个人 API 密钥分页查询参数。"""
-
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class ModelDashboardQuery(BaseModel):
     """模型驾驶舱查询参数。"""
 
-    days: int = Field(default=30, description="统计天数，仅支持 7 或 30")
-    site: str = Field(default="", description="传 1 或 true 时仅读取站点状态")
-    overview: str = Field(default="", description="传 platform 时管理员读取全站汇总概览")
-    calls: str = Field(default="", description="传 1 或 true 时补充各模型窗口调用次数")
+    days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
+    site: Annotated[bool, BlankFalse] = Field(
+        default=False, description="传 1 或 true 时仅读取站点状态"
+    )
+    overview: Literal["", "platform"] = Field(
+        default="", description="传 platform 时管理员读取全站汇总概览"
+    )
+    calls: Annotated[bool, BlankFalse] = Field(
+        default=False, description="传 1 或 true 时补充各模型窗口调用次数"
+    )
 
 
 class ModelCredentialResponse(BaseModel):

@@ -56,7 +56,7 @@ from portal.services.auth.templates import (
     render_start_page,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["auth"])
 
 WORKBENCH_URL = "/#services/all"
 _ADMIN_FAIL_LIMIT = 5
@@ -393,10 +393,10 @@ async def sso_callback(
 
 @router.get("/logout")
 async def logout(
-    request: Request,
     redis_helper: CacheRedis,
+    session_token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> RedirectResponse:
-    await revoke_portal_session(redis_helper, request.cookies.get(SESSION_COOKIE))
+    await revoke_portal_session(redis_helper, session_token)
     resp = RedirectResponse("/", status_code=302)
     resp.delete_cookie(SESSION_COOKIE)
     resp.headers["Cache-Control"] = "no-store"

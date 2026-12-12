@@ -2,67 +2,48 @@
 
 from __future__ import annotations
 
-import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-# 前端表单会把未填写的数字/开关提交为空串，在模型边界统一归一。
-BlankNone = BeforeValidator(lambda value: None if value == "" else value)
-BlankFalse = BeforeValidator(lambda value: False if value == "" else value)
-BlankZero = BeforeValidator(lambda value: 0 if value == "" else value)
-BlankTrue = BeforeValidator(lambda value: True if value == "" else value)
+from portal.schemas.common import (
+    BlankFalse,
+    BlankNone,
+    BlankTrue,
+    BlankZero,
+    PaginationQuery,
+)
 
 MAX_BODY_CHARS = 100_000
 MAX_TITLE = 120
 MAX_SUMMARY = 300
-CODE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
+CODE_PATTERN = r"^[a-z][a-z0-9-]{1,23}$"
 NewsStatus = Literal["draft", "published", "offline"]
 
 
 class NewsArticleCreate(BaseModel):
     """创建新闻/通知文章请求。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    title: str = Field(description="文章标题，1–120 字")
-    category_code: str = Field(description="所属栏目标识")
-    body_markdown: str = Field(description="Markdown 正文，不能为空且不超过 100000 字符")
-    summary: str = Field(default="", description="文章摘要，不超过 300 字；留空时自动从正文生成")
+    title: str = Field(min_length=1, max_length=MAX_TITLE, description="文章标题，1–120 字")
+    category_code: str = Field(min_length=1, description="所属栏目标识")
+    body_markdown: str = Field(
+        min_length=1,
+        max_length=MAX_BODY_CHARS,
+        description="Markdown 正文，不能为空且不超过 100000 字符",
+    )
+    summary: str = Field(
+        default="",
+        max_length=MAX_SUMMARY,
+        description="文章摘要，不超过 300 字；留空时自动从正文生成",
+    )
     cover_asset_id: Annotated[int | None, BlankNone] = Field(
         default=None, description="封面图片资产 ID"
     )
     pinned: Annotated[bool, BlankFalse] = Field(default=False, description="是否置顶")
     status: NewsStatus = Field(default="draft", description="文章状态：draft / published / offline")
     published_at: str | None = Field(default=None, description="北京时间发布时间")
-
-    @field_validator("title")
-    @classmethod
-    def _validate_title(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not (1 <= len(cleaned) <= MAX_TITLE):
-            raise ValueError("请填写 1–120 字的标题。")
-        return cleaned
-
-    @field_validator("category_code")
-    @classmethod
-    def _strip_category_code(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("body_markdown")
-    @classmethod
-    def _validate_body(cls, value: str) -> str:
-        if not value.strip() or len(value) > MAX_BODY_CHARS:
-            raise ValueError("正文不能为空，且不超过 100000 字符。")
-        return value
-
-    @field_validator("summary")
-    @classmethod
-    def _validate_summary(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) > MAX_SUMMARY:
-            raise ValueError("摘要不能超过 300 字。")
-        return cleaned
 
 
 class NewsArticleUpdate(NewsArticleCreate):
@@ -72,65 +53,38 @@ class NewsArticleUpdate(NewsArticleCreate):
 class NewsCategoryCreate(BaseModel):
     """新增新闻栏目请求（`code` 与 `name` 必填）。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    code: str = Field(description="栏目标识，小写字母开头，2–24 位小写字母、数字或连字符")
-    name: str = Field(description="栏目名称，1–20 字")
+    code: str = Field(
+        pattern=CODE_PATTERN,
+        description="栏目标识，小写字母开头，2–24 位小写字母、数字或连字符",
+    )
+    name: str = Field(min_length=1, max_length=20, description="栏目名称，1–20 字")
     sort_order: Annotated[int, BlankZero] = Field(
         default=0, ge=0, le=999, description="排序值，0–999"
     )
     is_visible: Annotated[bool, BlankTrue] = Field(default=True, description="是否在前台显示")
 
-    @field_validator("code")
-    @classmethod
-    def _validate_code(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not CODE_PATTERN.match(cleaned):
-            raise ValueError("栏目标识只能用小写字母、数字和连字符，2–24 位。")
-        return cleaned
-
-    @field_validator("name")
-    @classmethod
-    def _validate_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not (1 <= len(cleaned) <= 20):
-            raise ValueError("栏目名称需为 1–20 字。")
-        return cleaned
-
 
 class NewsCategoryUpdate(BaseModel):
     """编辑新闻栏目局部更新请求；未设置字段保持原值不变。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    code: str | None = Field(default=None, description="栏目标识（不可修改，如传须与原值一致）")
-    name: str | None = Field(default=None, description="栏目名称，1–20 字")
+    code: Annotated[str | None, BlankNone] = Field(
+        default=None,
+        pattern=CODE_PATTERN,
+        description="栏目标识（不可修改，如传须与原值一致）",
+    )
+    name: str | None = Field(
+        default=None, min_length=1, max_length=20, description="栏目名称，1–20 字"
+    )
     sort_order: Annotated[int | None, BlankNone] = Field(
         default=None, ge=0, le=999, description="排序值，0–999"
     )
     is_visible: Annotated[bool | None, BlankNone] = Field(
         default=None, description="是否在前台显示"
     )
-
-    @field_validator("code")
-    @classmethod
-    def _validate_code(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if cleaned and not CODE_PATTERN.match(cleaned):
-            raise ValueError("栏目标识只能用小写字母、数字和连字符，2–24 位。")
-        return cleaned
-
-    @field_validator("name")
-    @classmethod
-    def _validate_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not (1 <= len(cleaned) <= 20):
-            raise ValueError("栏目名称需为 1–20 字。")
-        return cleaned
 
 
 class NewsAssetUpload(BaseModel):
@@ -154,22 +108,25 @@ class NewsPublicListQuery(BaseModel):
     """公开新闻列表查询参数。"""
 
     category: str = Field(default="", description="栏目标识，不传时查询全部可见栏目")
-    page: int = Field(default=1, description="页码，自动钳制在 1–500")
-    page_size: int = Field(default=10, description="每页条数，自动钳制在 1–50")
+    page: int = Field(default=1, ge=1, le=500, description="页码（1–500）")
+    page_size: int = Field(default=10, ge=1, le=50, description="每页条数（1–50）")
 
 
-class AdminNewsListQuery(BaseModel):
+class AdminNewsListQuery(PaginationQuery):
     """后台新闻列表查询参数。"""
 
-    status: str = Field(default="all", description="状态筛选：all / draft / published / offline")
+    status: Literal["all", "draft", "published", "offline"] = Field(
+        default="all", description="状态筛选：all / draft / published / offline"
+    )
     category: str = Field(default="", description="栏目标识筛选")
     q: str = Field(default="", description="标题或摘要关键词搜索")
-    page: int = Field(default=1, description="页码，自动钳制在 1–500")
-    page_size: int = Field(default=20, description="每页条数，自动钳制在 1–100")
+    page: int = Field(default=1, ge=1, le=500, description="页码（1–500）")
 
 
 class NewsCategoryResponse(BaseModel):
     """公开栏目列表项。"""
+
+    model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="栏目 ID")
     code: str = Field(description="栏目标识")

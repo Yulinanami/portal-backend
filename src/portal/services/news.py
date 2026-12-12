@@ -338,8 +338,7 @@ async def list_public_articles(
     query: NewsPublicListQuery,
 ) -> NewsListResponse:
     """分页查询公开可见的新闻列表。"""
-    p = max(1, min(int(query.page), 500))
-    s = max(1, min(int(query.page_size), 50))
+    p, s = query.page, query.page_size
     now = utcnow_naive()
     base_cond: list[Any] = list(_public_article_clauses(now))
     if query.category:
@@ -434,10 +433,7 @@ async def list_admin_articles(
     query: AdminNewsListQuery,
 ) -> AdminNewsListResponse:
     """管理端分页筛选文章列表。"""
-    p = max(1, min(int(query.page), 500))
-    s = max(1, min(int(query.page_size), 100))
-    if query.status not in ("all", *STATUSES):
-        raise HTTPException(400, "状态不正确。")
+    p, s = query.page, query.page_size
 
     conds: list[Any] = []
     if query.status != "all":

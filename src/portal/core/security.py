@@ -9,6 +9,14 @@ from fastapi import HTTPException, Request
 from portal.core.config import get_settings, normalize_origin
 
 
+def clean_email(value: str | None) -> str:
+    """清洗常见空占位邮箱值为空串，避免入库/校验污染。"""
+    text = str(value or "").strip()
+    if text.casefold() in {"", "null", "none", "nil", "undefined", "nan", "-"}:
+        return ""
+    return text
+
+
 def safe_return_to(value: str | None, default: str = "/") -> str:
     """只允许站内绝对路径，拦截 //evil.com、javascript:、反斜杠与控制字符。"""
     if not value:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
-from portal.schemas.common import TaskRecordResponse
+from portal.schemas.common import BlankFalse, DaysWindow, PaginationQuery, TaskRecordResponse
+
+NotificationIdStr = Annotated[str, Field(pattern=r"^[0-9]+$")]
 
 
 class MessageReadAllRequest(BaseModel):
@@ -14,25 +16,16 @@ class MessageReadAllRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    notification_ids: list[str] | None = Field(
+    notification_ids: list[NotificationIdStr] | None = Field(
         default=None,
         max_length=1000,
         description="需要置为已读的消息 ID 列表；不传或空列表时全部置已读",
     )
 
-    @field_validator("notification_ids")
-    @classmethod
-    def _validate_notification_ids(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None and not all(item.isdecimal() for item in value):
-            raise ValueError("消息 ID 格式不正确。")
-        return value
 
-
-class PersonalRecordsQuery(BaseModel):
+class PersonalRecordsQuery(PaginationQuery):
     """个人办理记录分页查询参数。"""
 
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
     scope: str = Field(default="", description="查询范围：self / platform")
 
 
@@ -47,32 +40,33 @@ class PersonalOverviewQuery(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    days: int = Field(default=30, description="统计天数，仅支持 7 或 30")
+    days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
     from_date: str = Field(default="", alias="from", description="起始日期（YYYY-MM-DD）")
     to: str = Field(default="", description="结束日期（YYYY-MM-DD）")
     model_id: str = Field(default="", description="按模型 ID 筛选")
     model: str = Field(default="", description="按模型名称筛选")
 
 
-class MessagesQuery(BaseModel):
+class MessagesQuery(PaginationQuery):
     """站内消息分页筛选查询参数。"""
 
     kind: str = Field(default="", description="消息类型筛选")
-    read: str = Field(default="", description="已读状态筛选：全部 / read / unread / 已读 / 未读")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
+    read: Literal["", "全部", "true", "false", "read", "unread", "已读", "未读"] = Field(
+        default="", description="已读状态筛选：全部 / read / unread / 已读 / 未读"
+    )
 
 
-class OperationLogsQuery(BaseModel):
+class OperationLogsQuery(PaginationQuery):
     """操作日志与审计日志查询参数。"""
 
     scope: str = Field(default="", description="范围：audit 表示管理员查看全站审计日志")
-    audit: str = Field(default="", description="传 1 或 true 时查看全站审计日志")
+    audit: Annotated[bool, BlankFalse] = Field(
+        default=False, description="传 1 或 true 时查看全站审计日志"
+    )
     action: str = Field(default="", description="按动作标识精确筛选")
     result: str = Field(default="", description="按结果筛选：success / failed / denied")
     q: str = Field(default="", description="操作人、动作或对象关键词")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=100, description="每页条数")
+    page_size: int = Field(default=100, ge=1, le=200, description="每页条数（1–200）")
 
 
 class PersonalRecordsSummaryResponse(BaseModel):

@@ -6,45 +6,28 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from portal.core.constants import DOCUMENT_MODULES
+from portal.schemas.common import PaginationQuery
 
 DOC_ID_PATTERN = r"^[a-z0-9-]{1,64}$"
 MAX_DOCS = 100
+DocumentModule = Literal[
+    "global", "compute", "model", "research", "data", "agent", "personal"
+]
 
 
 class DocumentCreate(BaseModel):
     """单篇文档新增请求。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
     id: str = Field(pattern=DOC_ID_PATTERN, description="文档标识，小写字母、数字与连字符")
-    module: str = Field(description="文档所属平台模块编码")
-    title: str = Field(description="文档标题，1–120 字符")
+    module: DocumentModule = Field(description="文档所属平台模块编码")
+    title: str = Field(min_length=1, max_length=120, description="文档标题，1–120 字符")
     kind: Literal["操作指南", "接入文档"] = Field(description="文档类型")
-    markdown: str = Field(description="Markdown 正文，不能为空且不超过 150000 字符")
+    markdown: str = Field(
+        min_length=1, max_length=150_000, description="Markdown 正文，不能为空且不超过 150000 字符"
+    )
     refs: str = Field(default="", max_length=10_000, description="关联参考来源说明")
-
-    @field_validator("module")
-    @classmethod
-    def _validate_module(cls, value: str) -> str:
-        if value not in DOCUMENT_MODULES:
-            raise ValueError("文档所属平台不正确。")
-        return value
-
-    @field_validator("title")
-    @classmethod
-    def _validate_title(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not (0 < len(cleaned) <= 120):
-            raise ValueError("文档标题为空或超过 120 字符。")
-        return cleaned
-
-    @field_validator("markdown")
-    @classmethod
-    def _validate_markdown(cls, value: str) -> str:
-        if not (0 < len(value.strip()) <= 150_000):
-            raise ValueError("文档正文为空或超过 150000 字符。")
-        return value
 
 
 class DocumentUpdate(DocumentCreate):
@@ -76,14 +59,12 @@ class DocumentImportRequest(BaseModel):
         return items
 
 
-class DocumentListQuery(BaseModel):
+class DocumentListQuery(PaginationQuery):
     """文档分页查询参数。"""
 
     q: str = Field(default="", description="标题或正文关键词搜索")
     module: str = Field(default="", description="平台模块筛选")
     kind: str = Field(default="", description="文档类型筛选：操作指南 / 接入文档")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class DocumentResponse(BaseModel):

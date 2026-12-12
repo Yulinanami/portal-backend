@@ -91,8 +91,6 @@ async def list_documents_page(
         items,
         page=query.page,
         page_size=query.page_size,
-        default_size=20,
-        max_size=100,
     )
     return DocumentListResponse(
         items=paged,

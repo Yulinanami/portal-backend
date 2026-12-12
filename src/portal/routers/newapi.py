@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 
 from portal.core.responses import current_request_id, ok_envelope
 from portal.schemas.common import ApiResponse
@@ -32,7 +32,6 @@ from portal.services.auth.session import (
     CurrentWriteUser,
     DBSession,
 )
-from portal.services.integrations.base import requested_days
 from portal.services.integrations.newapi import (
     clear_personal_credential,
     create_model_key,
@@ -47,7 +46,7 @@ from portal.services.integrations.newapi import (
     save_personal_credential,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["model"])
 
 
 @router.get("/api/v1/model/credential", response_model=ApiResponse[ModelCredentialResponse])
@@ -115,7 +114,6 @@ async def model_overview(
     redis_helper: CacheRedis,
     query: Annotated[ModelOverviewQuery, Query()],
 ) -> ApiResponse[ModelOverviewResponse]:
-    requested_days(query.days)
     model_out, meta = await fetch_model_overview(
         session=db,
         user=auth.user,
@@ -238,7 +236,7 @@ async def model_key_create(
     response_model=ApiResponse[ModelKeyRevealResponse],
 )
 async def model_key_reveal(
-    key_id: str,
+    key_id: Annotated[int, Path(ge=1)],
     response: Response,
     auth: CurrentWriteUser,
     db: DBSession,
@@ -267,7 +265,6 @@ async def model_dashboard(
 ) -> ApiResponse[ModelDashboardResponse]:
     if query.overview == "platform" and auth.user.role_code not in ("admin", "super_admin"):
         raise HTTPException(403, "仅管理员可以执行此操作。")
-    requested_days(query.days)
     model_out, meta = await fetch_model_dashboard(
         session=db,
         user=auth.user,

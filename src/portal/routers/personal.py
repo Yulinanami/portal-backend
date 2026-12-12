@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 
 from portal.core.responses import current_request_id, ok_envelope
 from portal.schemas.common import ApiResponse
@@ -30,7 +30,6 @@ from portal.services.auth.session import (
     CurrentWriteUser,
     DBSession,
 )
-from portal.services.integrations.base import requested_days
 from portal.services.personal import (
     fetch_personal_records,
     list_user_messages,
@@ -41,7 +40,7 @@ from portal.services.personal import (
     sync_user_messages,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["personal"])
 
 
 @router.get("/api/v1/personal/records", response_model=ApiResponse[PersonalRecordsResponse])
@@ -123,7 +122,6 @@ async def personal_overview(
     redis_helper: CacheRedis,
     query: Annotated[PersonalOverviewQuery, Query()],
 ) -> ApiResponse[PersonalOverviewResponse]:
-    requested_days(query.days)
     data = await personal_overview_payload(
         session=db,
         actor=auth.user,
@@ -145,8 +143,6 @@ async def get_messages(
     redis_helper: CacheRedis,
     query: Annotated[MessagesQuery, Query()],
 ) -> ApiResponse[MessageListResponse]:
-    if query.read not in ("", "全部", "true", "false", "read", "unread", "已读", "未读"):
-        raise HTTPException(400, "已读筛选不正确。")
     await sync_user_messages(
         db,
         user=auth.user,

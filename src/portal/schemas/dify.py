@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
+
+from portal.schemas.common import PaginationQuery
 
 ItemT = TypeVar("ItemT")
 
 
-class AgentListQuery(BaseModel):
+class AgentListQuery(PaginationQuery):
     """智能体目录查询参数。"""
 
-    section: str = Field(default="published", description="目录范围：published / mine / visible")
+    section: Literal["published", "mine", "visible"] = Field(
+        default="published", description="目录范围：published / mine / visible"
+    )
     q: str = Field(default="", description="应用名称或描述关键词")
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class AgentAppResponse(BaseModel):

@@ -51,9 +51,8 @@ from portal.services.integrations.aistation_application import (
     record_faq_click,
 )
 from portal.services.integrations.aistation_sm2 import AIStationError
-from portal.services.integrations.base import requested_days
 
-router = APIRouter()
+router = APIRouter(tags=["compute"])
 
 
 @router.get("/api/v1/dashboard/resources", response_model=ApiResponse[ComputeResourcesResponse])
@@ -66,13 +65,12 @@ async def dashboard_resources(
     redis_helper: CacheRedis,
     query: Annotated[ComputeResourcesQuery, Query()],
 ) -> ApiResponse[ComputeResourcesResponse]:
-    days = requested_days(query.days)
     model_out, meta = await fetch_dashboard_resources(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
         gpu_model=query.gpu_model,
-        days=days,
+        days=query.days,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_envelope(response, model_out, meta=meta)
@@ -88,13 +86,12 @@ async def dashboard_rankings(
     redis_helper: CacheRedis,
     query: Annotated[ComputeRankingsQuery, Query()],
 ) -> ApiResponse[ComputeRankingsResponse]:
-    days = requested_days(query.days)
     model_out, meta = await fetch_dashboard_rankings(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
         scope=query.scope,
-        days=days,
+        days=query.days,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_envelope(response, model_out, meta=meta)

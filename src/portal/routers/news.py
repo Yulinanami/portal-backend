@@ -6,7 +6,7 @@ import base64
 import binascii
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from portal.core.responses import (
@@ -63,7 +63,7 @@ from portal.services.news import (
     store_asset,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["news"])
 
 
 def _parse_news_id(value: str) -> int:
@@ -109,10 +109,10 @@ async def public_news_list(
 @router.get("/api/v1/news/assets/{asset_id}")
 async def serve_news_asset(
     asset_id: int,
-    request: Request,
     auth: OptionalAuth,
     db: DBSession,
     settings: AppSettings,
+    if_none_match: Annotated[str, Header(alias="If-None-Match")] = "",
 ) -> Response:
     is_admin = auth is not None and auth.user.role_code in ("admin", "super_admin")
     loaded = await load_asset_file(
@@ -126,8 +126,8 @@ async def serve_news_asset(
     path, mime, sha256_digest, is_public_asset = loaded
     cache_hdr = SHORT_CACHE if is_public_asset else "private, no-store"
     etag = f'"{sha256_digest}"'
-    if_none_match = request.headers.get("if-none-match", "").strip()
-    if if_none_match == etag or if_none_match.strip('"') == sha256_digest:
+    cleaned_if_none_match = if_none_match.strip()
+    if cleaned_if_none_match == etag or cleaned_if_none_match.strip('"') == sha256_digest:
         return Response(
             status_code=304,
             headers={"ETag": etag, "Cache-Control": cache_hdr},

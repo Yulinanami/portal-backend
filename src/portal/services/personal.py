@@ -14,7 +14,6 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.core.config import Settings
-from portal.core.pagination import parse_page_args
 from portal.core.redis import RedisHelper
 from portal.database import CST, format_cst_date, release_readonly_session, utcnow_naive
 from portal.models import AuditLog, Notification, NotificationSyncCursor, User
@@ -302,7 +301,7 @@ async def list_user_messages_page(
     query: MessagesQuery,
 ) -> MessageListResponse:
     """分页读取个人消息：类型与已读筛选下推到 SQL，`unread` 恒为全部未读数。"""
-    p, s = parse_page_args(query.page, query.page_size, default_size=20, max_size=100)
+    p, s = query.page, query.page_size
     conds: list[Any] = [
         Notification.recipient_user_id == user_id,
         Notification.retracted == 0,
@@ -430,13 +429,11 @@ async def query_operation_logs(
     query: OperationLogsQuery,
 ) -> OperationLogListResponse:
     """分页查询本人操作日志或管理员全站审计日志。"""
-    page, page_size = parse_page_args(
-        query.page, query.page_size, default_size=100, max_size=200
-    )
+    page, page_size = query.page, query.page_size
     if query.result and query.result not in ("success", "failed", "denied"):
         raise HTTPException(400, "结果筛选不正确。")
 
-    is_audit = query.scope.strip() == "audit" or query.audit.strip().lower() in ("1", "true")
+    is_audit = query.scope.strip() == "audit" or query.audit
     conds: list[Any] = []
     if is_audit:
         if actor.role_code not in ("admin", "super_admin"):
@@ -516,7 +513,7 @@ async def fetch_personal_records(
             400, "个人办理记录仅按本人口径查询（上游任务接口要求必传本人标识）。"
         )
 
-    p, s = parse_page_args(page, page_size, default_size=20, max_size=100)
+    p, s = page, page_size
     actual_scope = "platform" if is_super else "self"
     employee_no = (user.employee_no if user is not None else None) or ""
     if not is_super and not employee_no.strip():

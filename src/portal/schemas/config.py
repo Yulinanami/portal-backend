@@ -2,62 +2,57 @@
 
 from __future__ import annotations
 
-import re
-from urllib.parse import urlsplit
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    UrlConstraints,
+)
+
+_HTTP_URL_ADAPTER = TypeAdapter(
+    Annotated[
+        AnyHttpUrl,
+        UrlConstraints(max_length=2048, allowed_schemes=["http", "https"], host_required=True),
+    ]
+)
 
 
 def _validate_optional_http_url(value: str) -> str:
-    if len(value) > 2048:
-        raise ValueError("入口地址不能超过 2048 字符。")
     cleaned = value.strip()
     if not cleaned:
         return ""
-    try:
-        parsed = urlsplit(cleaned)
-        _ = parsed.port
-    except ValueError as exc:
-        raise ValueError("入口必须是完整 HTTP/HTTPS 地址。") from exc
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or re.search(r"[\x00-\x20\x7f]", cleaned)
-    ):
-        raise ValueError("入口必须是完整 HTTP/HTTPS 地址。")
+    parsed = _HTTP_URL_ADAPTER.validate_python(cleaned)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("入口地址不允许包含用户名或密码。")
     return cleaned
+
+
+OptionalHttpUrl = Annotated[str, AfterValidator(_validate_optional_http_url)]
 
 
 class EndpointsUpdate(BaseModel):
     """接入平台基础地址配置。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    model: str = Field(description="模型服务（NewAPI）基础地址")
-    agent: str = Field(description="智能体平台（Dify）基础地址")
-    compute: str = Field(description="算力平台（AIStation）基础地址")
-    bridge: str = Field(description="院统一认证（OIDC）桥地址")
-
-    @field_validator("model", "agent", "compute", "bridge")
-    @classmethod
-    def _validate_urls(cls, value: str) -> str:
-        return _validate_optional_http_url(value)
+    model: OptionalHttpUrl = Field(description="模型服务（NewAPI）基础地址")
+    agent: OptionalHttpUrl = Field(description="智能体平台（Dify）基础地址")
+    compute: OptionalHttpUrl = Field(description="算力平台（AIStation）基础地址")
+    bridge: OptionalHttpUrl = Field(description="院统一认证（OIDC）桥地址")
 
 
 class PortalUrlsUpdate(BaseModel):
     """门户直达子平台地址配置。"""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    assistant: str = Field(description="科研助手入口地址")
-    data: str = Field(description="数据加工入口地址")
-
-    @field_validator("assistant", "data")
-    @classmethod
-    def _validate_urls(cls, value: str) -> str:
-        return _validate_optional_http_url(value)
+    assistant: OptionalHttpUrl = Field(description="科研助手入口地址")
+    data: OptionalHttpUrl = Field(description="数据加工入口地址")
 
 
 class SettingsUpdate(BaseModel):

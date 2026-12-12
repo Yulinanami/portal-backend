@@ -6,15 +6,17 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from portal.schemas.common import DaysWindow, PaginationQuery
+
 
 class DataStatisticsQuery(BaseModel):
     """数据加工统计查询参数。"""
 
-    days: int = Field(default=30, description="统计天数，仅支持 7 或 30")
+    days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
     scope: str = Field(default="", description="查询范围：self / platform")
 
 
-class DataCatalogQuery(BaseModel):
+class DataCatalogQuery(PaginationQuery):
     """数据集目录分页筛选查询参数。"""
 
     scope: str = Field(default="", description="查询范围：self / platform")
@@ -22,8 +24,6 @@ class DataCatalogQuery(BaseModel):
     type: str = Field(
         default="", description="数据类型中文筛选：全部 / 图像 / 文本 / 问答对 / 结构化表格"
     )
-    page: int = Field(default=1, description="页码")
-    page_size: int = Field(default=20, description="每页条数")
 
 
 class DataDailyPointResponse(BaseModel):

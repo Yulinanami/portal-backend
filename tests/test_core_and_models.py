@@ -5,10 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
 from alembic import command
 from alembic.config import Config
-from fastapi import HTTPException
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -16,7 +14,7 @@ from starlette.datastructures import Headers
 from portal.cli import run_bootstrap
 from portal.core.config import Settings, clear_settings_cache
 from portal.core.crypto import TokenCipher, hash_password, verify_and_update_password
-from portal.core.pagination import parse_page_args, slice_page_items
+from portal.core.pagination import slice_page_items
 from portal.core.security import parse_if_match
 from portal.models import AboutPage, NewsCategory, Platform, SystemSetting, User
 
@@ -32,9 +30,6 @@ def test_crypto_and_pagination_helpers() -> None:
     token = cipher.encrypt_json({"k": "v"})
     assert cipher.decrypt_json(token) == {"k": "v"}
 
-    assert parse_page_args(2, 10, max_size=50) == (2, 10)
-    with pytest.raises(HTTPException):
-        parse_page_args(0, 500, max_size=50)
     paged, page, size, total = slice_page_items([1, 2, 3, 4, 5], page=2, page_size=2)
     assert (paged, page, size, total) == ([3, 4], 2, 2, 5)
 

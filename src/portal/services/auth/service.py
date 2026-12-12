@@ -21,6 +21,7 @@ from portal.core.constants import (
     ROLES,
 )
 from portal.core.crypto import issuer_sha256_bytes, sha256_hex, verify_and_update_password
+from portal.core.security import clean_email
 from portal.database import format_cst_date, utcnow_naive
 from portal.models import (
     AuditLog,
@@ -54,13 +55,6 @@ _DEFAULT_JOB_TITLE_FIELDS: tuple[str, ...] = (
     "岗位编号",
     "职位编号",
 )
-
-
-def clean_email(value: str | None) -> str:
-    text = str(value or "").strip()
-    if text.casefold() in {"", "null", "none", "nil", "undefined", "nan", "-"}:
-        return ""
-    return text
 
 
 def compute_identity_state(

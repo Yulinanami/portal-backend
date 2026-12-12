@@ -560,13 +560,6 @@ def needs_employee_no(*, scope: str, employee_no: str | None) -> bool:
     return scope != "platform" and not (employee_no or "").strip()
 
 
-def requested_days(days: int = 30) -> int:
-    """看板类接口的日期范围只允许 7 / 30 天。"""
-    if days not in (7, 30):
-        raise HTTPException(400, "日期范围只支持 7 天或 30 天。")
-    return days
-
-
 def scope_label(scope: str) -> str:
     """把请求范围映射为响应 meta.scope 的取值。"""
     return "platform" if scope == "platform" else "authorized"

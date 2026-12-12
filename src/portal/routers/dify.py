@@ -32,7 +32,7 @@ from portal.services.integrations.dify import (
     update_personal_favorite,
 )
 
-router = APIRouter()
+router = APIRouter(tags=["agent"])
 
 
 @router.get("/api/v1/favorites", response_model=ApiResponse[AgentFavoritesResponse])

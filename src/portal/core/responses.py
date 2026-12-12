@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any, TypeVar
 
-import orjson
 import structlog
 from asgi_correlation_id import correlation_id
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from redis.exceptions import RedisError
 from slowapi.errors import RateLimitExceeded
@@ -77,10 +77,9 @@ def _json_response(
     status_code: int,
     headers: dict[str, str],
 ) -> Response:
-    return Response(
-        content=orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS),
+    return JSONResponse(
+        content=content,
         status_code=status_code,
-        media_type="application/json",
         headers=headers,
     )
 

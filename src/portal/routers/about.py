@@ -11,7 +11,7 @@ from portal.schemas.common import ApiResponse, PublicContextResponse
 from portal.services.about import get_public_about, save_about
 from portal.services.auth.session import CurrentWriteAdmin, DBSession, OptionalAuth, public_context
 
-router = APIRouter()
+router = APIRouter(tags=["about"])
 
 
 @router.get("/api/v1/about", response_model=ApiResponse[AboutResponse])
