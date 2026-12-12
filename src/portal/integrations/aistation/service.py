@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from typing import Any
 
 import orjson
@@ -33,6 +34,42 @@ COMPUTE_KINDS = {
     "workflow": "工作流",
     "inference": "推理服务",
 }
+DEV_STATES: dict[str, str] = {
+    "ImagePulling": "镜像拉取中",
+    "Running": "运行中",
+    "Timeout": "已超时",
+    "DatasetPulling": "数据拉取中",
+    "Pause": "已暂停",
+    "Pending": "等待中",
+    "Error": "异常",
+    "Halt": "已停止",
+}
+_WP_STATUS_TTL = 60
+
+
+def _dev_state(value: Any) -> str:
+    text = str(value or "").strip()
+    return DEV_STATES.get(text, text or "-")
+
+
+def _format_duration(value: Any) -> Any:
+    """将 AIStation 返回的运行秒数格式化为可读时长。"""
+    if value in (None, ""):
+        return None
+    try:
+        total = int(float(value))
+    except (TypeError, ValueError):
+        return value
+    if total < 0:
+        return None
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}天{hours}小时" if hours else f"{days}天"
+    if hours:
+        return f"{hours}小时{minutes}分" if minutes else f"{hours}小时"
+    return f"{minutes}分钟"
 
 
 def _classify_failure(exc: Exception) -> str:
@@ -85,13 +122,17 @@ def normalize_job_row(kind: str, r: dict[str, Any]) -> dict[str, Any]:
     elif kind == "开发实例":
         rid = r.get("wpId") or r.get("id")
         name = r.get("wpName") or r.get("name")
-        state = r.get("status") or ""
+        state = _dev_state(r.get("wpStatus") or r.get("status"))
         owner = r.get("userName") or ""
         group = r.get("groupId") or ""
         cpu, gpu = r.get("cpu"), r.get("acceleratorCard")
-        raw_upd = r.get("createDateTime") or ""
-        created = updated = str(raw_upd)
-        image, env, runtime = r.get("image") or "", r.get("frameWork") or "", None
+        created_raw = r.get("createDateTime")
+        created = fmt_epoch_ms(created_raw) or str(created_raw or "")
+        raw_upd = r.get("updateTime") or created_raw or ""
+        updated = fmt_epoch_ms(r.get("updateTime")) or created
+        image = r.get("image") or ""
+        env = r.get("frameWork") or ""
+        runtime = _format_duration(r.get("runTime"))
         card = r.get("acceleratorCardType") or ""
     else:
         rid = r.get("id") or r.get("wfId")
@@ -157,6 +198,30 @@ class _JobsBatch:
     truncated: bool
 
 
+async def _fetch_dev_status_map(client: AsyncAIStationClient) -> dict[str, dict[str, Any]]:
+    """拉取开发实例状态与运行时长映射；无权限时静默缓存空结果 60s 避免重复打失败请求。"""
+    cache_key = "portal:cache:aistation:wp_status_map"
+    if not client.bypass_cache:
+        cached = await client.redis.get_json(cache_key)
+        if isinstance(cached, dict):
+            return cached
+    mapping: dict[str, dict[str, Any]] = {}
+    try:
+        rows, _ = await client.fetch_all_pages(
+            "/iresource/v1/work-platform/status",
+            page_size=100,
+            scope="platform",
+        )
+        for row in rows:
+            wp_id = row.get("wpId")
+            if wp_id:
+                mapping[str(wp_id)] = row
+    except AIStationError:
+        mapping = {}
+    await client.redis.set_json(cache_key, mapping, ttl_seconds=_WP_STATUS_TTL)
+    return mapping
+
+
 async def _fetch_all_jobs(
     client: AsyncAIStationClient,
     *,
@@ -180,8 +245,10 @@ async def _fetch_all_jobs(
         client.fetch_all_pages("/iresource/v1/train", base_params=train_params, scope=scope),
         client.fetch_all_pages("/iresource/v1/work-platform/base", scope=scope),
         client.fetch_all_pages("/iresource/v1/workflows", scope=scope),
+        _fetch_dev_status_map(client),
         return_exceptions=True,
     )
+    dev_status_map = results[3] if isinstance(results[3], dict) else {}
 
     merged: list[dict[str, Any]] = []
     counts = {"training": 0, "development": 0, "workflow": 0}
@@ -201,7 +268,15 @@ async def _fetch_all_jobs(
         if src_truncated:
             truncated = True
         for raw in rows:
-            row = normalize_job_row(kind, raw)
+            enriched = raw
+            if kind == "开发实例":
+                extra = dev_status_map.get(str(raw.get("wpId") or ""))
+                if extra:
+                    enriched = {
+                        **raw,
+                        **{k: v for k, v in extra.items() if v not in (None, "")},
+                    }
+            row = normalize_job_row(kind, enriched)
             if account and kind != "训练作业" and str(row.get("owner") or "") != account:
                 continue
             merged.append(row)
@@ -224,10 +299,12 @@ async def _fetch_metering_rows(
     *,
     days: int,
     account: str | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """完整续页读取集群或个人计量流水（修复 F09）。"""
-    end = int(time.time() * 1000)
-    start = end - int(days) * 86400 * 1000
+    """完整续页读取集群或个人计量流水，支持 days 或精确起止毫秒区间。"""
+    end = int(end_ms) if end_ms is not None else int(time.time() * 1000)
+    start = int(start_ms) if start_ms is not None else end - int(days) * 86400 * 1000
     params: dict[str, Any] = {"startTime": start, "endTime": end}
     scope = f"u:{account}" if account else "platform"
     if account:
@@ -477,7 +554,7 @@ async def fetch_dashboard_resources(
 
     try:
         jobs_batch = await _fetch_all_jobs(client)
-        job_items = jobs_batch.items[:20]
+        job_items = jobs_batch.items
         job_counts.update(jobs_batch.counts)
         extra_missing.extend(f"jobs.{src}" for src in jobs_batch.failed_sources)
         if jobs_batch.truncated:
@@ -602,6 +679,72 @@ async def fetch_dashboard_rankings(
     )
 
 
+async def _fetch_inference_services(
+    client: AsyncAIStationClient,
+    *,
+    user: User,
+    is_super: bool,
+    emp: str,
+) -> tuple[list[dict[str, Any]] | None, bool, str, list[str]]:
+    """拉取实时推理服务列表（供列表页与算力概览共用），
+    返回 (items_or_none, truncated, msg, missing)。
+    """
+    try:
+        raw_svcs, truncated = await client.fetch_all_pages(
+            "/appstore/v1/store/app_list",
+            post_body_mode=True,
+            page_size=50,
+        )
+        ai_uid: Any | None = None
+        if not is_super and any(
+            isinstance(r, dict) and r.get("userId") is not None for r in raw_svcs
+        ):
+            ai_uid = await client.resolve_user_id(emp)
+        items: list[dict[str, Any]] = []
+        for r in raw_svcs:
+            if not is_super:
+                if r.get("userId") is not None:
+                    if ai_uid is None or str(r.get("userId")) != str(ai_uid):
+                        continue
+                else:
+                    acct = str(
+                        r.get("account")
+                        or r.get("userAccount")
+                        or r.get("createUser")
+                        or r.get("userName")
+                        or ""
+                    ).strip()
+                    if acct != emp:
+                        continue
+            owner_val = str(
+                r.get("userName") or r.get("account") or r.get("userAccount") or ""
+            )
+            if not is_super and owner_val not in (emp, user.name, str(user.id)):
+                owner_val = emp
+            items.append(
+                {
+                    "id": str(r.get("appId") or r.get("id") or ""),
+                    "name": r.get("appName") or r.get("name") or "-",
+                    "model": r.get("appLabel") or "",
+                    "version": r.get("version") or "",
+                    "state": r.get("deploy") or r.get("status") or "",
+                    "replicas": r.get("replicas"),
+                    "cpu": r.get("cpu"),
+                    "gpu": r.get("gpu"),
+                    "engine": r.get("appType") or "",
+                    "entry_state": r.get("status") or "",
+                    "owner": owner_val,
+                    "updated": fmt_epoch_ms(r.get("updateTime") or r.get("createTime")),
+                }
+            )
+        missing = ["services_truncated"] if truncated else []
+        return items, truncated, "数据来自 AIStation 实时接口。", missing
+    except AIStationError as exc:
+        if _classify_failure(exc) == "permission":
+            return None, False, "推理服务接口当前账号无权限，暂无数据。", ["service_api_permission"]
+        return None, False, "推理服务接口暂不可用，未取到数据。", ["service_unavailable"]
+
+
 async def fetch_compute_overview(
     *,
     session: AsyncSession,
@@ -609,39 +752,66 @@ async def fetch_compute_overview(
     settings: Settings,
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
+    include_services: bool = True,
 ) -> dict[str, Any]:
     is_super = user.role_code == "super_admin"
     emp = (user.employee_no or "").strip()
     if not is_super and not emp:
-        raise HTTPException(400, "当前账号缺少工号，无法查看个人算力概览。")
+        raise HTTPException(400, "当前账号缺少工号，无法查看算力服务概览。")
     account = None if is_super else emp
-    scope = "authorized" if account is None else "self"
+    scope = "authorized" if is_super else "self"
 
     client = await make_aistation_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
+
+    services: list[dict[str, Any]] | None = None
+    svc_msg = "本次查询未读取推理服务。"
+    svc_missing: list[str] = []
+    svc_state = "not_connected"
+
+    async def _load_services() -> tuple[list[dict[str, Any]] | None, bool, str, list[str]]:
+        try:
+            return await asyncio.wait_for(
+                _fetch_inference_services(client, user=user, is_super=is_super, emp=emp),
+                timeout=8.0,
+            )
+        except TimeoutError:
+            return None, False, "推理服务接口暂不可用，未取到数据。", ["service_unavailable"]
+
     try:
-        jobs_batch = await _fetch_all_jobs(client, account=account)
+        if include_services:
+            jobs_batch, (services, _svc_trunc, svc_msg, svc_missing) = await asyncio.gather(
+                _fetch_all_jobs(client, account=account),
+                _load_services(),
+            )
+            svc_state = "failed" if services is None else "ready"
+        else:
+            jobs_batch = await _fetch_all_jobs(client, account=account)
         jobs, counts = jobs_batch.items, jobs_batch.counts
+        training_jobs = [r for r in jobs if r.get("kind") == "训练作业"]
         missing_ov: list[str] = [f"jobs.{src}" for src in jobs_batch.failed_sources]
         if jobs_batch.truncated:
             missing_ov.append("jobs_truncated")
+        for m in svc_missing:
+            if m not in missing_ov:
+                missing_ov.append(m)
         if account:
             active = [
                 r
-                for r in jobs
+                for r in training_jobs
                 if str(r.get("state") or "").upper()
                 not in ("STOPPED", "SUCCEEDED", "FAILED", "已停止", "已完成", "失败")
             ]
             stats_out = {
                 "running": sum(
                     1
-                    for r in jobs
+                    for r in training_jobs
                     if str(r.get("state") or "").upper() in ("RUNNING", "RUN", "运行中")
                 ),
                 "pending": sum(
                     1
-                    for r in jobs
+                    for r in training_jobs
                     if str(r.get("state") or "").upper()
                     in ("QUEUED", "PENDING", "WAITING", "排队中")
                 ),
@@ -662,10 +832,18 @@ async def fetch_compute_overview(
             message = "数据来自 AIStation 实时接口。"
         return build_result_meta(
             {
-                "counts": {**counts, "inference": 0},
+                "counts": {
+                    **counts,
+                    "inference": None if services is None else len(services),
+                },
                 "sections": {
-                    "training": {"state": "ready", "data": jobs},
+                    "training": {"state": "ready", "data": training_jobs},
                     "training_summary": {"state": "ready", "data": stats_out},
+                    "inference": {
+                        "state": svc_state,
+                        "message": svc_msg,
+                        "missing_fields": svc_missing,
+                    },
                 },
                 "job_stats": stats_out,
                 "jobs": jobs,
@@ -674,7 +852,7 @@ async def fetch_compute_overview(
                 "truncated": jobs_batch.truncated,
                 "frontend": {
                     "compute_jobs": jobs,
-                    "compute_services": [],
+                    "compute_services": services or [],
                     "aistation": {"job_stats": stats_out, "images": []},
                 },
             },
@@ -694,6 +872,11 @@ async def fetch_compute_overview(
                 "sections": {
                     "training": {"state": "not_connected", "data": [], "message": str(exc)},
                     "training_summary": {"state": "not_connected", "data": None},
+                    "inference": {
+                        "state": svc_state,
+                        "message": svc_msg,
+                        "missing_fields": svc_missing,
+                    },
                 },
                 "job_stats": {
                     "running": None,
@@ -708,7 +891,7 @@ async def fetch_compute_overview(
             },
             "aistation",
             scope=scope,
-            missing=["training", "training_summary"],
+            missing=["training", "training_summary", *svc_missing],
         )
 
 
@@ -749,62 +932,10 @@ async def fetch_compute_jobs_or_services(
             missing = ["aistation_unavailable"]
             message = "AIStation 暂不可用，未取到任务数据。"
     else:
-        try:
-            raw_svcs, truncated = await client.fetch_all_pages(
-                "/appstore/v1/store/app_list",
-                post_body_mode=True,
-                page_size=50,
-            )
-            ai_uid: Any | None = None
-            if not is_super and any(
-                isinstance(r, dict) and r.get("userId") is not None for r in raw_svcs
-            ):
-                ai_uid = await client.resolve_user_id(emp)
-            for r in raw_svcs:
-                if not is_super:
-                    if r.get("userId") is not None:
-                        if ai_uid is None or str(r.get("userId")) != str(ai_uid):
-                            continue
-                    else:
-                        acct = str(
-                            r.get("account")
-                            or r.get("userAccount")
-                            or r.get("createUser")
-                            or r.get("userName")
-                            or ""
-                        ).strip()
-                        if acct != emp:
-                            continue
-                owner_val = str(
-                    r.get("userName") or r.get("account") or r.get("userAccount") or ""
-                )
-                if not is_super and owner_val not in (emp, user.name, str(user.id)):
-                    owner_val = emp
-                items.append(
-                    {
-                        "id": str(r.get("appId") or r.get("id") or ""),
-                        "name": r.get("appName") or r.get("name") or "-",
-                        "model": r.get("appLabel") or "",
-                        "version": r.get("version") or "",
-                        "state": r.get("deploy") or r.get("status") or "",
-                        "replicas": r.get("replicas"),
-                        "cpu": r.get("cpu"),
-                        "gpu": r.get("gpu"),
-                        "engine": r.get("appType") or "",
-                        "entry_state": r.get("status") or "",
-                        "owner": owner_val,
-                        "updated": fmt_epoch_ms(r.get("updateTime") or r.get("createTime")),
-                    }
-                )
-            if truncated:
-                missing.append("services_truncated")
-        except AIStationError as exc:
-            if _classify_failure(exc) == "permission":
-                message = "推理服务接口当前账号无权限，暂无数据。"
-                missing = ["service_api_permission"]
-            else:
-                message = "推理服务接口暂不可用，未取到数据。"
-                missing = ["service_unavailable"]
+        svc_items, truncated, message, missing = await _fetch_inference_services(
+            client, user=user, is_super=is_super, emp=emp
+        )
+        items = svc_items or []
 
     q = str(params.get("q") or "").casefold()
     status = str(params.get("status") or "")
@@ -879,6 +1010,20 @@ async def fetch_compute_images(
     return build_result_meta(paged, "aistation", scope="authorized", missing=missing)
 
 
+def _can_view_job(user: User, job: dict[str, Any]) -> bool:
+    """详情直查不能绕过列表的归属范围；仅超管可跨人查看。"""
+    if user.role_code == "super_admin":
+        return True
+    owners = {
+        str(user.employee_no or "").strip(),
+        str(user.name or "").strip(),
+        str(user.id),
+    }
+    owners.discard("")
+    owner = str(job.get("owner") or job.get("ownerName") or "").strip()
+    return bool(owner) and owner in owners
+
+
 async def fetch_compute_job_detail(
     *,
     session: AsyncSession,
@@ -915,15 +1060,30 @@ async def fetch_compute_job_detail(
             raise HTTPException(400, "任务类型与所查询任务不一致。")
     else:
         row = next((j for j in jobs if str(j.get("id")) == str(job_id)), None)
+
+    detail: dict[str, Any] | None = None
+    if row is None or row["kind"] == "训练作业":
+        try:
+            detail = await client.job_detail(job_id)
+        except AIStationError:
+            detail = None
+
+    if row is not None and detail:
+        norm = normalize_job_row("训练作业", {**detail, "id": job_id})
+        norm.pop("_sort_ts", None)
+        row = {**row, **{k: v for k, v in norm.items() if v not in (None, "", "-")}}
+    elif row is None and detail:
+        norm = normalize_job_row("训练作业", {**detail, "id": job_id})
+        norm.pop("_sort_ts", None)
+        # 服务账号可按 ID 查到任意任务，普通用户必须满足归属校验，否则统一 404。
+        if not _can_view_job(user, norm):
+            raise HTTPException(404, "任务不存在或不可访问。")
+        if kind_label and kind_label != norm["kind"]:
+            raise HTTPException(400, "任务类型与所查询任务不一致。")
+        row = norm
+
     if row is None:
         raise HTTPException(404, "任务不存在或不可访问。")
-
-    if row["kind"] == "训练作业":
-        detail = await client.job_detail(job_id)
-        if detail:
-            norm = normalize_job_row("训练作业", {**detail, "id": job_id})
-            norm.pop("_sort_ts", None)
-            row = {**row, **{k: v for k, v in norm.items() if v not in (None, "", "-")}}
 
     return build_result_meta({"job": row, "source": "AIStation"}, "aistation", scope="authorized")
 
@@ -1033,6 +1193,41 @@ async def fetch_compute_job_section(
     )
 
 
+def _parse_personal_time_range(
+    params: dict[str, Any],
+    default_days: int,
+) -> tuple[int, int | None, int | None, str]:
+    start_text = str(params.get("from") or "").strip()
+    end_text = str(params.get("to") or "").strip()
+    if not start_text and not end_text:
+        return default_days, None, None, f"近{default_days}天"
+    if not start_text or not end_text:
+        raise HTTPException(400, "自定义时间范围必须同时提供 from 和 to。")
+    try:
+        start_date = date.fromisoformat(start_text)
+        end_date = date.fromisoformat(end_text)
+    except ValueError as exc:
+        raise HTTPException(400, "时间范围必须是 YYYY-MM-DD。") from exc
+    if start_date > end_date:
+        raise HTTPException(400, "开始日期不能晚于结束日期。")
+    if (end_date - start_date).days > 366:
+        raise HTTPException(400, "时间范围不能超过 366 天。")
+    days = (end_date - start_date).days + 1
+    start_ms = int(
+        datetime.combine(start_date, dt_time.min, tzinfo=UTC).timestamp() * 1000
+    )
+    end_ms = (
+        int(
+            datetime.combine(
+                end_date + timedelta(days=1), dt_time.min, tzinfo=UTC
+            ).timestamp()
+            * 1000
+        )
+        - 1
+    )
+    return days, start_ms, end_ms, f"{start_text} 至 {end_text}"
+
+
 async def fetch_personal_aistation(
     *,
     session: AsyncSession,
@@ -1043,49 +1238,60 @@ async def fetch_personal_aistation(
     redis_helper: RedisHelper,
     bypass_cache: bool = False,
 ) -> dict[str, Any]:
+    is_super = user.role_code == "super_admin"
     emp = (user.employee_no or "").strip()
-    if not emp:
+    if not is_super and not emp:
         raise HTTPException(400, "当前账号缺少工号，无法按本人范围查询 AIStation。")
     try:
         limit = max(1, min(20, int(params.get("limit") or 20)))
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "limit 必须是整数。") from exc
 
+    resolved_days, start_ms, end_ms, period_label = _parse_personal_time_range(params, days)
+    scope = "platform" if is_super else "self"
+    account = None if is_super else emp
     uid_str = str(user.id)
     client = await make_aistation_client(
         session, settings=settings, redis_helper=redis_helper, bypass_cache=bypass_cache
     )
     try:
-        ai_uid = await client.resolve_user_id(emp)
-        if not ai_uid:
-            usage: dict[str, Any] = {
-                "gpuHour": None,
-                "cpuHour": None,
-                "period": f"近{days}天",
-                "state": "not_connected",
-            }
-            return build_result_meta(
-                {
-                    "counts": {
-                        "training": None,
-                        "development": None,
-                        "workflow": None,
-                        "inference": None,
+        if not is_super:
+            ai_uid = await client.resolve_user_id(emp)
+            if not ai_uid:
+                usage: dict[str, Any] = {
+                    "gpuHour": None,
+                    "cpuHour": None,
+                    "period": period_label,
+                    "state": "not_connected",
+                }
+                return build_result_meta(
+                    {
+                        "counts": {
+                            "training": None,
+                            "development": None,
+                            "workflow": None,
+                            "inference": None,
+                        },
+                        "usage": usage,
+                        "recent_records": [],
+                        "limit": limit,
+                        "message": f"AIStation 未找到工号 {emp} 对应的用户（可能未在该平台开户）。",
+                        "frontend": {"aistation": {"self_usage": {uid_str: usage}}},
                     },
-                    "usage": usage,
-                    "recent_records": [],
-                    "limit": limit,
-                    "message": f"AIStation 未找到工号 {emp} 对应的用户（可能未在该平台开户）。",
-                    "frontend": {"aistation": {"self_usage": {uid_str: usage}}},
-                },
-                "aistation",
-                scope="self",
-                missing=["usage", "training", "development", "workflow", "inference"],
-            )
+                    "aistation",
+                    scope="self",
+                    missing=["usage", "training", "development", "workflow", "inference"],
+                )
 
-        jobs_batch = await _fetch_all_jobs(client, account=emp)
+        jobs_batch = await _fetch_all_jobs(client, account=account)
         jobs, counts = jobs_batch.items, jobs_batch.counts
-        cost_rows, meter_truncated = await _fetch_metering_rows(client, days=days, account=emp)
+        cost_rows, meter_truncated = await _fetch_metering_rows(
+            client,
+            days=resolved_days,
+            account=account,
+            start_ms=start_ms,
+            end_ms=end_ms,
+        )
         missing_pa = ["inference"] + [f"jobs.{s}" for s in jobs_batch.failed_sources]
         if jobs_batch.truncated:
             missing_pa.append("jobs_truncated")
@@ -1094,7 +1300,7 @@ async def fetch_personal_aistation(
         usage = {
             "gpuHour": sum(_num(r.get("gpuHour")) for r in cost_rows),
             "cpuHour": sum(_num(r.get("cpuHour")) for r in cost_rows),
-            "period": f"近{days}天",
+            "period": period_label,
             "state": "ready" if cost_rows else "empty",
         }
         return build_result_meta(
@@ -1104,18 +1310,22 @@ async def fetch_personal_aistation(
                 "recent_records": jobs[:limit],
                 "limit": limit,
                 "truncated": jobs_batch.truncated or meter_truncated,
-                "message": "数据来自 AIStation 实时接口（管理员代查，按工号过滤）。",
+                "message": (
+                    "数据来自 AIStation 实时接口（全平台）。"
+                    if is_super
+                    else "数据来自 AIStation 实时接口（管理员代查，按工号过滤）。"
+                ),
                 "frontend": {"aistation": {"self_usage": {uid_str: usage}}},
             },
             "aistation",
-            scope="self",
+            scope=scope,
             missing=missing_pa,
         )
     except AIStationError as exc:
         usage = {
             "gpuHour": None,
             "cpuHour": None,
-            "period": f"近{days}天",
+            "period": period_label,
             "state": "not_connected",
         }
         return build_result_meta(
@@ -1133,6 +1343,6 @@ async def fetch_personal_aistation(
                 "frontend": {"aistation": {"self_usage": {uid_str: usage}}},
             },
             "aistation",
-            scope="self",
+            scope=scope,
             missing=["usage", "training", "development", "workflow", "inference"],
         )

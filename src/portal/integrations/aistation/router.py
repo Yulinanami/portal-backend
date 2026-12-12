@@ -9,9 +9,14 @@ from portal.auth.session import (
     CacheRedis,
     CurrentAdmin,
     CurrentUser,
+    CurrentWriteUser,
     DBSession,
 )
 from portal.core.responses import ok_response
+from portal.integrations.aistation.application import (
+    get_application_guidance,
+    record_faq_click,
+)
 from portal.integrations.aistation.service import (
     fetch_compute_images,
     fetch_compute_job_detail,
@@ -86,6 +91,26 @@ async def compute_overview(
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
     )
     return ok_response(res, meta=res.get("_meta"))
+
+
+@router.get("/api/v1/compute/application")
+async def compute_application_guidance(
+    _auth: CurrentUser,
+    db: DBSession,
+    settings: AppSettings,
+) -> Response:
+    data = await get_application_guidance(db, settings=settings)
+    return ok_response(data)
+
+
+@router.post("/api/v1/compute/application/faqs/{question_id}/click")
+async def compute_application_faq_click(
+    question_id: str,
+    _auth: CurrentWriteUser,
+    db: DBSession,
+) -> Response:
+    data = await record_faq_click(db, question_id=question_id)
+    return ok_response(data)
 
 
 @router.get("/api/v1/compute/jobs")
@@ -182,11 +207,14 @@ async def personal_aistation(
     redis_helper: CacheRedis,
     days: int = 30,
 ) -> Response:
+    params = dict(request.query_params)
+    has_range = bool(str(params.get("from") or "").strip() or str(params.get("to") or "").strip())
+    resolved_days = days if has_range else requested_days(days)
     res = await fetch_personal_aistation(
         session=db,
         user=auth.user,
-        params=dict(request.query_params),
-        days=requested_days(days),
+        params=params,
+        days=resolved_days,
         settings=settings,
         redis_helper=redis_helper,
         bypass_cache=bool(getattr(request.state, "bypass_cache", False)),

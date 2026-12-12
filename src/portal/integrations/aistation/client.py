@@ -269,7 +269,11 @@ class AsyncAIStationClient:
                 break
             collected.extend(r for r in batch if isinstance(r, dict))
             total = res.get("total") if isinstance(res, dict) else None
-            if len(batch) < page_size or (isinstance(total, int) and len(collected) >= total):
+            # 上游可能把实际每页条数压小：有 total 时以累计条数为准，无 total 时再以不足一页兜底。
+            if isinstance(total, int):
+                if len(collected) >= total:
+                    break
+            elif len(batch) < page_size:
                 break
             if page == MAX_PAGINATION_PAGES:
                 truncated = True
