@@ -45,10 +45,9 @@ async def build_bootstrap_payload(
     _, platform_cards = await build_config_and_platforms(session, settings, redis_helper)
     endpoints = await resolve_runtime_endpoints(session, settings)
 
-    newapi_login = settings.newapi_admin_login_url.strip()
-    if not newapi_login:
-        newapi_base = endpoints.get("model") or settings.newapi_base.strip().rstrip("/")
-        newapi_login = f"{newapi_base}/sign-in" if newapi_base else ""
+    # 超级管理员模型服务入口跟随系统配置的模型服务地址，不再优先静态 NEWAPI_ADMIN_LOGIN_URL。
+    newapi_base = endpoints.get("model") or settings.newapi_base.strip().rstrip("/")
+    newapi_login = f"{newapi_base}/sign-in" if newapi_base else ""
 
     aistation_login = settings.aistation_login_url.strip()
     if not aistation_login:

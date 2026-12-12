@@ -347,7 +347,7 @@ async def build_platform_authorization_url(
     if platform == "skillhub":
         return _platform_home_url(settings.skillhub_base, "SkillHub")
     if platform == "mcphub":
-        return _platform_home_url(settings.mcphub_base, "MCPHub")
+        return f"{_platform_home_url(settings.mcphub_base, 'MCPHub').rstrip('/')}/auto-oidc.html"
     if platform == "edu":
         return _platform_home_url(settings.edu_base, "在线教育")
     raise PlatformSSOError("未知的目标平台。")

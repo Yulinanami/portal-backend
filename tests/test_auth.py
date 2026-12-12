@@ -90,7 +90,7 @@ async def test_public_login_pages_and_sso_assets(
 
     r_start = await client.get("/start")
     assert r_start.status_code == 200
-    assert "/admin-login" in r_start.text
+    assert "/admin-login" not in r_start.text
     assert "/index_v/index.html" in r_start.text
 
     r_css = await client.get("/sso-assets/auth.css")

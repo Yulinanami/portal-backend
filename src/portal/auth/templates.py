@@ -233,9 +233,6 @@ font-size:20px;font-weight:700;color:#fff;background:linear-gradient(135deg,#256
 .alt .opt-ico{{background:linear-gradient(135deg,#0284c7,#0891b2)}}
 .opt-title{{font-weight:650;font-size:15px}}.opt-desc{{color:#526176;font-size:12.5px;margin-top:3px}}
 .hint{{text-align:center;color:#526176;font-size:13px;margin-top:20px}}
-.admin-wrap{{text-align:center;margin:20px 0 6px}}
-.admin-link{{display:inline-flex;align-items:center;padding:9px 18px;border:1px solid #cfd9e8;
-border-radius:9px;background:#fff;color:#2563eb;text-decoration:none;font-size:13px}}
 .foot{{text-align:center;color:#64748b;font-size:12px;margin-top:16px;padding-bottom:32px}}
 .auth-loading{{position:fixed;inset:0;display:none;place-items:center;background:rgba(15,23,42,.38);backdrop-filter:blur(2px)}}
 .auth-loading.on{{display:grid}}.box{{background:#fff;padding:24px 32px;border-radius:14px;text-align:center;
@@ -264,7 +261,6 @@ border-radius:50%;animation:spin .8s linear infinite}}
   </div>
   <p class="hint" id="hint">登录完成后本页会自动进入，不需要手动刷新。</p>
 </section>
-<div class="admin-wrap"><a class="admin-link" href="/admin-login">管理员登录</a></div>
 <div class="foot">MSSO 单点登录 · 统一门户</div>
 <div class="auth-loading" id="loading" role="status" aria-live="polite">
   <div class="box"><div class="spinner"></div><p id="loading-text">正在登录…</p></div>

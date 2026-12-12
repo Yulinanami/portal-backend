@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 from typing import Annotated, Any
 
+import structlog
 from fastapi import APIRouter, Cookie, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
@@ -151,6 +152,9 @@ async def admin_login_post(
     fail_key = _fail_limit_key(client_ip, username)
     fail_count_raw = await redis_helper.client.get(fail_key)
     if fail_count_raw is not None and int(fail_count_raw) >= _ADMIN_FAIL_LIMIT:
+        structlog.get_logger("portal.auth").warning(
+            "admin_login_locked", username=username[:128], client_ip=client_ip
+        )
         return _admin_login_response(
             settings,
             message="尝试次数过多，请 5 分钟后再试。",
@@ -160,8 +164,14 @@ async def admin_login_post(
 
     user = await authenticate_local_admin(db, username, password)
     if user is None:
-        await redis_helper.client.incr(fail_key)
+        fail_count = await redis_helper.client.incr(fail_key)
         await redis_helper.client.expire(fail_key, _ADMIN_FAIL_WINDOW, nx=True)
+        structlog.get_logger("portal.auth").warning(
+            "admin_login_failed",
+            username=username[:128],
+            client_ip=client_ip,
+            fail_count=fail_count,
+        )
         await write_audit_log(
             db,
             actor_user_id=None,
@@ -197,6 +207,9 @@ async def admin_login_post(
         detail={"method": "password", "role": user.role_code},
     )
     await db.commit()
+    structlog.get_logger("portal.auth").info(
+        "admin_login_success", user_id=int(user.id), role=user.role_code
+    )
 
     resp = RedirectResponse("/", status_code=302)
     resp.set_cookie(
@@ -241,12 +254,16 @@ async def sso_begin(
                 redirect_uri=redirect_uri,
                 issuer_override=bridge_issuer,
             )
-        except OIDCError:
+        except OIDCError as exc:
+            structlog.get_logger("portal.auth").error(
+                "oidc_authorize_failed", issuer=bridge_issuer, error=str(exc)
+            )
             return _error_html("暂时无法连接 OIDC 身份源，请检查统一认证配置。", 503)
     elif settings.auth_mode == "msso":
         try:
             target = build_msso_authorize_url(settings, redirect_uri=redirect_uri, state=state)
         except MSSOError as exc:
+            structlog.get_logger("portal.auth").error("msso_authorize_failed", error=str(exc))
             return _error_html(str(exc), 503)
     else:
         return _error_html("AUTH_MODE 必须是 msso 或 oidc。", 503)
@@ -314,7 +331,10 @@ async def sso_callback(
             )
         else:
             claims = await exchange_msso_claims(settings, code=code)
-    except Exception:
+    except Exception as exc:
+        structlog.get_logger("portal.auth").error(
+            "sso_callback_exchange_failed", auth_mode=auth_mode, exc_info=exc
+        )
         return _error_html("身份验证失败，请重新登录；若持续失败，请检查身份源与回调配置。", 502)
 
     try:
@@ -507,19 +527,21 @@ async def datahub_entry(db: DBSession, settings: AppSettings) -> RedirectRespons
 async def skillhub_entry(settings: AppSettings) -> RedirectResponse:
     target = (
         settings.skillhub_sso_entry.strip()
-        or f"{settings.skillhub_base.strip().rstrip('/')}/oauth2/authorization/keycloak"
+        or f"{settings.skillhub_base.strip().rstrip('/')}/oauth2/authorization/oidc"
     )
     return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/sso/mcphub")
-async def mcphub_entry() -> RedirectResponse:
-    return RedirectResponse("/sso/launch?platform=mcphub", status_code=302)
+async def mcphub_entry(settings: AppSettings) -> RedirectResponse:
+    target = f"{settings.mcphub_base.strip().rstrip('/')}/auto-oidc.html"
+    return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/sso/edu")
-async def edu_entry() -> RedirectResponse:
-    return RedirectResponse("/sso/launch?platform=edu", status_code=302)
+async def edu_entry(settings: AppSettings) -> RedirectResponse:
+    target = f"{settings.edu_base.strip().rstrip('/')}/api/api/v1/auth/oidc/login"
+    return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/sso/newapi")
