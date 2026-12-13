@@ -121,9 +121,17 @@ async def get_document(session: AsyncSession, doc_id: str) -> DocumentResponse:
     return serialize_document(row)
 
 
+async def _lock_library(session: AsyncSession) -> SystemSetting:
+    sys_row = await session.get(SystemSetting, 1, with_for_update=True)
+    if sys_row is None:
+        raise HTTPException(503, "门户配置尚未初始化。")
+    return sys_row
+
+
 async def _upsert_document_in_tx(
     session: AsyncSession,
     *,
+    sys_row: SystemSetting,
     actor: User,
     payload: DocumentCreate,
     request_id: str,
@@ -132,11 +140,6 @@ async def _upsert_document_in_tx(
     importing: bool,
     force_update: bool | None = None,
 ) -> Manual:
-    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
-    sys_row = await session.scalar(sys_stmt)
-    if sys_row is None:
-        raise HTTPException(503, "门户配置尚未初始化。")
-
     raw_id = payload.id
     man_stmt = select(Manual).where(Manual.id == raw_id).with_for_update()
     old = await session.scalar(man_stmt)
@@ -246,6 +249,7 @@ async def save_single_document(
         raise HTTPException(422, "文档 ID 与请求路径不一致。")
     manual = await _upsert_document_in_tx(
         session,
+        sys_row=await _lock_library(session),
         actor=actor,
         payload=payload,
         request_id=request_id,
@@ -270,10 +274,7 @@ async def import_documents_library(
     client_ip: str,
 ) -> DocumentImportResponse:
     """按文档库全局乐观锁批量导入并更新文档。"""
-    sys_stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
-    sys_row = await session.scalar(sys_stmt)
-    if sys_row is None:
-        raise HTTPException(503, "门户配置尚未初始化。")
+    sys_row = await _lock_library(session)
 
     expected_rev = expected_header_rev
     if expected_rev is None:
@@ -289,6 +290,7 @@ async def import_documents_library(
     for item in payload.documents:
         await _upsert_document_in_tx(
             session,
+            sys_row=sys_row,
             actor=actor,
             payload=item,
             request_id=request_id,

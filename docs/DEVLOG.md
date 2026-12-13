@@ -44,6 +44,10 @@
 
 - 修复 Ruff ASYNC109，将 auth_http_request 的内部参数及六处调用改为 timeout_seconds，保留 HTTPX 的 timeout 参数及原超时值。复测 Ruff 通过，mypy 检查 75 个源文件通过，pytest 17 项通过。
 
+### 2026-12-14 框架原生写法优化
+
+- 文档导入在事务开始时锁定一次系统配置，逐篇更新沿用该对象，保留单篇版本、全库修订号和审计记录。
+
 ### 2026-12-14 HTTPX 测试请求的 Cookie 传递
 
 - `issue_auth_headers` 分别返回读取和写入请求头。四个测试模块的 36 处认证请求改为显式传递 Cookie 请求头，写请求保留 Origin、CSRF 和原有 If-Match 条件，匿名请求不变。
