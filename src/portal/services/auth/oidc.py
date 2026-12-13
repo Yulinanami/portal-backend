@@ -17,6 +17,7 @@ from portal.core.config import Settings, normalize_origin
 from portal.core.crypto import sha256_hex
 from portal.core.redis import RedisHelper
 from portal.services.auth.service import parse_job_title_codes
+from portal.services.integrations.base import auth_http_request
 
 _METADATA_TTL = 3600
 
@@ -51,15 +52,9 @@ class AsyncOIDCClient:
 
     async def _fetch_json(self, url: str) -> dict[str, Any]:
         try:
-            if self._injected_client is not None:
-                resp = await self._injected_client.get(url)
-                resp.raise_for_status()
-                data = resp.json()
-            else:
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                    resp = await client.get(url)
-                    resp.raise_for_status()
-                    data = resp.json()
+            resp = await auth_http_request(self._injected_client, "GET", url, timeout=8.0)
+            resp.raise_for_status()
+            data = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise OIDCError(f"无法请求 OIDC 端点：{exc}") from exc
         if not isinstance(data, dict):
@@ -172,19 +167,14 @@ class AsyncOIDCClient:
             "code_verifier": verifier,
         }
         try:
-            if self._injected_client is not None:
-                resp = await self._injected_client.post(
-                    str(meta["token_endpoint"]),
-                    data=payload,
-                    headers={"Accept": "application/json"},
-                )
-            else:
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                    resp = await client.post(
-                        str(meta["token_endpoint"]),
-                        data=payload,
-                        headers={"Accept": "application/json"},
-                    )
+            resp = await auth_http_request(
+                self._injected_client,
+                "POST",
+                str(meta["token_endpoint"]),
+                timeout=8.0,
+                data=payload,
+                headers={"Accept": "application/json"},
+            )
         except httpx.HTTPError as exc:
             raise OIDCError(f"连接桥 token 端点失败：{exc}") from exc
 

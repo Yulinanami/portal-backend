@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from portal.core.config import Settings, normalize_origin
 from portal.models import Platform
 from portal.schemas.auth import PersonResponse
+from portal.services.integrations.base import auth_http_request
 
 
 class PlatformSSOError(RuntimeError):
@@ -157,15 +158,14 @@ async def _newapi_start_url(
     state_url = f"{base}/api/oauth/state"
     payload = {"provider": "oidc", "intent": "login"}
     try:
-        if http_client is not None:
-            resp = await http_client.post(
-                state_url, json=payload, headers={"Accept": "application/json"}
-            )
-        else:
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                resp = await client.post(
-                    state_url, json=payload, headers={"Accept": "application/json"}
-                )
+        resp = await auth_http_request(
+            http_client,
+            "POST",
+            state_url,
+            timeout=6.0,
+            json=payload,
+            headers={"Accept": "application/json"},
+        )
     except httpx.HTTPError as exc:
         raise PlatformSSOError("无法连接模型平台，请确认院网连接和平台服务状态后重试。") from exc
 
@@ -211,11 +211,9 @@ async def _research_start_url(
         raise PlatformSSOError("科研助手基础地址不能包含查询参数或页面路由。")
     url = f"{cleaned.rstrip('/')}/api/v1/auth/iam/authorize"
     try:
-        if http_client is not None:
-            resp = await http_client.get(url, headers={"Accept": "application/json"})
-        else:
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                resp = await client.get(url, headers={"Accept": "application/json"})
+        resp = await auth_http_request(
+            http_client, "GET", url, timeout=8.0, headers={"Accept": "application/json"}
+        )
     except httpx.HTTPError as exc:
         raise PlatformSSOError("无法连接科研助手的单点登录接口，请确认网络和服务状态。") from exc
     if resp.status_code >= 400:
@@ -247,19 +245,14 @@ async def _dify_start_url(
         url = f"{cleaned_bridge.rstrip('/')}/ticket"
         body = {"employee_no": user.code, "name": user.name}
         try:
-            if http_client is not None:
-                resp = await http_client.post(
-                    url,
-                    json=body,
-                    headers={"X-Bridge-Secret": secret},
-                )
-            else:
-                async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
-                    resp = await client.post(
-                        url,
-                        json=body,
-                        headers={"X-Bridge-Secret": secret},
-                    )
+            resp = await auth_http_request(
+                http_client,
+                "POST",
+                url,
+                timeout=45.0,
+                json=body,
+                headers={"X-Bridge-Secret": secret},
+            )
         except httpx.HTTPError as exc:
             raise PlatformSSOError("无法连接智能体平台单点桥，请稍后重试。") from exc
         if resp.status_code >= 400:
@@ -285,11 +278,9 @@ async def _dify_start_url(
         raise PlatformSSOError("智能体平台基础地址不能包含查询参数或页面路由。")
     login_ep = f"{cleaned_base.rstrip('/')}/console/api/enterprise/sso/oidc/login"
     try:
-        if http_client is not None:
-            resp = await http_client.get(login_ep, headers={"Accept": "application/json"})
-        else:
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                resp = await client.get(login_ep, headers={"Accept": "application/json"})
+        resp = await auth_http_request(
+            http_client, "GET", login_ep, timeout=8.0, headers={"Accept": "application/json"}
+        )
     except httpx.HTTPError as exc:
         raise PlatformSSOError("无法连接智能体平台的单点登录接口，请确认网络和服务状态。") from exc
     if resp.status_code >= 400:
