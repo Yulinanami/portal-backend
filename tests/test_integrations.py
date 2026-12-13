@@ -55,7 +55,7 @@ async def test_newapi_routes_without_meta_leak(
     patch_upstream: Any,
 ) -> None:
     user = await make_user(db_session, employee_no="E5001", name="模型测试员")
-    cookies, headers = await issue_auth_headers(fake_redis, user, test_settings)
+    read_headers, write_headers = await issue_auth_headers(fake_redis, user, test_settings)
 
     async def responder(**kwargs: Any) -> httpx.Response:
         url = str(kwargs["url"])
@@ -124,27 +124,28 @@ async def test_newapi_routes_without_meta_leak(
 
     bind = await client.post(
         "/api/v1/model/credential",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={"token": "na-personal-tok"},
     )
     assert bind.status_code == 200
     assert bind.json()["data"]["configured"] is True
 
-    overview = await client.get("/api/v1/model/overview?days=7", cookies=cookies)
+    overview = await client.get("/api/v1/model/overview?days=7", headers=read_headers)
     assert overview.status_code == 200
     ov_json = overview.json()
     assert "_meta" not in ov_json["data"]
     assert ov_json["data"]["account_state"] == "ready"
     assert ov_json["meta"]["sources"] == ["newapi"]
 
-    catalog = await client.get("/api/v1/model/catalog?catalog_scope=available", cookies=cookies)
+    catalog = await client.get(
+        "/api/v1/model/catalog?catalog_scope=available", headers=read_headers
+    )
     assert catalog.status_code == 200
     cat_json = catalog.json()
     assert "_meta" not in cat_json["data"]
     assert cat_json["data"]["items"][0]["id"] == "gpt-4o"
 
-    keys = await client.get("/api/v1/model/keys", cookies=cookies)
+    keys = await client.get("/api/v1/model/keys", headers=read_headers)
     assert keys.status_code == 200
     assert "_meta" not in keys.json()["data"]
     assert keys.json()["data"]["items"][0]["masked"].startswith("sk-1")
@@ -158,7 +159,7 @@ async def test_aistation_research_datahub_and_dify_contracts(
     patch_upstream: Any,
 ) -> None:
     user = await make_user(db_session, employee_no="E6001", name="科研全栈员")
-    cookies, headers = await issue_auth_headers(fake_redis, user, test_settings)
+    read_headers, write_headers = await issue_auth_headers(fake_redis, user, test_settings)
     pub_hex = _mock_sm2_pub_hex()
 
     async def responder(**kwargs: Any) -> httpx.Response:
@@ -303,30 +304,29 @@ async def test_aistation_research_datahub_and_dify_contracts(
 
     patch_upstream(responder)
 
-    comp = await client.get("/api/v1/personal/aistation?days=7", cookies=cookies)
+    comp = await client.get("/api/v1/personal/aistation?days=7", headers=read_headers)
     assert comp.status_code == 200
     assert "_meta" not in comp.json()["data"]
     assert comp.json()["data"]["usage"]["gpuHour"] == 4.5
 
     faq = await client.post(
         "/api/v1/compute/application/faqs/status/click",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
     )
     assert faq.status_code == 200
     assert faq.json()["data"]["clicks"] == 1
 
-    snap = await client.get("/api/v1/agents/snapshot", cookies=cookies)
+    snap = await client.get("/api/v1/agents/snapshot", headers=read_headers)
     assert snap.status_code == 200
     assert "_meta" not in snap.json()["data"]
     assert snap.json()["data"]["apps"]["items"][0]["id"] == "app-1"
 
-    res_ov = await client.get("/api/v1/research/overview?days=7", cookies=cookies)
+    res_ov = await client.get("/api/v1/research/overview?days=7", headers=read_headers)
     assert res_ov.status_code == 200
     assert "_meta" not in res_ov.json()["data"]
     assert res_ov.json()["data"]["overview"]["literature"] == 5
 
-    data_stat = await client.get("/api/v1/data/statistics?days=7", cookies=cookies)
+    data_stat = await client.get("/api/v1/data/statistics?days=7", headers=read_headers)
     assert data_stat.status_code == 200
     assert "_meta" not in data_stat.json()["data"]
     assert data_stat.json()["data"]["storage_bytes"] == 1024

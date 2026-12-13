@@ -40,6 +40,11 @@
 
 ## 3. 逐日开发记录
 
+### 2026-12-14 HTTPX 测试请求的 Cookie 传递
+
+- `issue_auth_headers` 分别返回读取和写入请求头。四个测试模块的 36 处认证请求改为显式传递 Cookie 请求头，写请求保留 Origin、CSRF 和原有 If-Match 条件，匿名请求不变。
+- 首次测试发现消息全部已读请求的参数替换错误。修正为 `headers=write_headers` 后，`uv run pytest -q` 复测结果为 `17 passed in 3.37s`，原 36 条 HTTPX 弃用警告均未再出现。
+
 ### 2026-12-14 Pydantic 模型复用
 
 - 公开和管理端新闻详情分别复用对应列表项的字段映射，单独补充详情字段。列表处理未改动。

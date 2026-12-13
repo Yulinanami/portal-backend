@@ -83,14 +83,14 @@ async def test_sso_bind_user_isolation_and_platform_prepare(
     assert unauth_prep.status_code == 401
     assert unauth_prep.json()["code"] == "UNAUTHENTICATED"
 
-    cookies, _ = await issue_auth_headers(fake_redis, user, test_settings)
-    prep = await client.get("/sso/datahub/prepare", cookies=cookies)
+    read_headers, _ = await issue_auth_headers(fake_redis, user, test_settings)
+    prep = await client.get("/sso/datahub/prepare", headers=read_headers)
     assert prep.status_code == 200
     assert prep.json()["data"]["authorization_url"] == "https://datahub.example.com/"
 
     launch = await client.get(
         "/sso/launch?platform=datahub",
-        cookies=cookies,
+        headers=read_headers,
         follow_redirects=False,
     )
     assert launch.status_code == 302
@@ -105,7 +105,7 @@ async def test_whoami_returns_401_when_unauthenticated(
 ) -> None:
     assert (await client.get("/api/whoami")).status_code == 401
     researcher = await make_user(db_session, employee_no="E2002", name="李工")
-    cookies, _ = await issue_auth_headers(fake_redis, researcher, test_settings)
-    resp = await client.get("/api/whoami", cookies=cookies)
+    read_headers, _ = await issue_auth_headers(fake_redis, researcher, test_settings)
+    resp = await client.get("/api/whoami", headers=read_headers)
     assert resp.status_code == 200
     assert resp.json()["person_code"] == "E2002"

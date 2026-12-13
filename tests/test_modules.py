@@ -30,8 +30,8 @@ async def _super_admin_auth(
 ) -> tuple[User, dict[str, str], dict[str, str]]:
     admin = await db_session.scalar(select(User).where(User.role_code == "super_admin"))
     assert admin is not None
-    cookies, headers = await issue_auth_headers(fake_redis, admin, test_settings)
-    return admin, cookies, headers
+    read_headers, write_headers = await issue_auth_headers(fake_redis, admin, test_settings)
+    return admin, read_headers, write_headers
 
 
 async def test_config_and_settings_etag_and_origin_guard(
@@ -40,20 +40,19 @@ async def test_config_and_settings_etag_and_origin_guard(
     fake_redis: RedisHelper,
     test_settings: Settings,
 ) -> None:
-    _, cookies, headers = await _super_admin_auth(db_session, fake_redis, test_settings)
+    _, read_headers, write_headers = await _super_admin_auth(db_session, fake_redis, test_settings)
 
-    plats = await client.get("/api/v1/platforms", cookies=cookies)
+    plats = await client.get("/api/v1/platforms", headers=read_headers)
     assert plats.status_code == 200
     assert len(plats.json()["data"]["items"]) >= 1
 
-    cfg_resp = await client.get("/api/v1/admin/settings", cookies=cookies)
+    cfg_resp = await client.get("/api/v1/admin/settings", headers=read_headers)
     assert cfg_resp.status_code == 200
     etag = cfg_resp.headers["etag"]
 
     bad_origin = await client.put(
         "/api/v1/admin/settings",
-        cookies=cookies,
-        headers={**headers, "If-Match": etag},
+        headers={**write_headers, "If-Match": etag},
         json={
             "endpoints": {
                 "model": "https://evil.invalid",
@@ -71,8 +70,7 @@ async def test_config_and_settings_etag_and_origin_guard(
 
     ok_put = await client.put(
         "/api/v1/admin/settings",
-        cookies=cookies,
-        headers={**headers, "If-Match": etag},
+        headers={**write_headers, "If-Match": etag},
         json={
             "endpoints": {
                 "model": "https://newapi.example.com",
@@ -96,12 +94,11 @@ async def test_people_crud_roles_and_about(
     fake_redis: RedisHelper,
     test_settings: Settings,
 ) -> None:
-    _, cookies, headers = await _super_admin_auth(db_session, fake_redis, test_settings)
+    _, read_headers, write_headers = await _super_admin_auth(db_session, fake_redis, test_settings)
 
     created = await client.post(
         "/api/v1/admin/people",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={
             "code": "U9001",
             "name": "王博士",
@@ -118,15 +115,14 @@ async def test_people_crud_roles_and_about(
 
     listing = await client.get(
         "/api/v1/admin/people?q=U9001&department=智能育种所",
-        cookies=cookies,
+        headers=read_headers,
     )
     assert listing.status_code == 200
     assert listing.json()["data"]["total"] == 1
 
     updated = await client.patch(
         f"/api/v1/admin/people/{uid}",
-        cookies=cookies,
-        headers={**headers, "If-Match": etag},
+        headers={**write_headers, "If-Match": etag},
         json={
             "code": "U9001",
             "name": "王研究员",
@@ -140,7 +136,7 @@ async def test_people_crud_roles_and_about(
     assert updated.status_code == 200
     assert updated.json()["data"]["role_code"] == "admin"
 
-    roles = await client.get("/api/v1/admin/roles", cookies=cookies)
+    roles = await client.get("/api/v1/admin/roles", headers=read_headers)
     assert roles.status_code == 200
     assert any(
         item["code"] == "admin" and item["count"] >= 1
@@ -152,8 +148,7 @@ async def test_people_crud_roles_and_about(
     about_etag = about_get.headers["etag"]
     about_put = await client.put(
         "/api/v1/admin/about",
-        cookies=cookies,
-        headers={**headers, "If-Match": about_etag},
+        headers={**write_headers, "If-Match": about_etag},
         json={"intro_markdown": "# 新简介", "org_markdown": "## 新架构"},
     )
     assert about_put.status_code == 200
@@ -166,12 +161,11 @@ async def test_news_lifecycle_assets_and_documents(
     fake_redis: RedisHelper,
     test_settings: Settings,
 ) -> None:
-    _, cookies, headers = await _super_admin_auth(db_session, fake_redis, test_settings)
+    _, read_headers, write_headers = await _super_admin_auth(db_session, fake_redis, test_settings)
 
     up = await client.post(
         "/api/v1/admin/news/assets",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={"mime": "image/png", "data_base64": f"data:image/png;base64,{_TINY_PNG_B64}"},
     )
     assert up.status_code == 200
@@ -179,16 +173,14 @@ async def test_news_lifecycle_assets_and_documents(
 
     cat_resp = await client.post(
         "/api/v1/admin/news/categories",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={"code": "ai-brief", "name": "科研简报", "sort_order": 5, "is_visible": True},
     )
     assert cat_resp.status_code == 200
 
     art_resp = await client.post(
         "/api/v1/admin/news",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={
             "title": "农业大模型平台上线",
             "category_code": "ai-brief",
@@ -216,8 +208,7 @@ async def test_news_lifecycle_assets_and_documents(
 
     status_resp = await client.patch(
         f"/api/v1/admin/news/{news_id}/status",
-        cookies=cookies,
-        headers={**headers, "If-Match": news_etag},
+        headers={**write_headers, "If-Match": news_etag},
         json={"status": "offline"},
     )
     assert status_resp.status_code == 200
@@ -227,8 +218,7 @@ async def test_news_lifecycle_assets_and_documents(
 
     doc_post = await client.post(
         "/api/v1/admin/documents",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
         json={
             "id": "guide-start",
             "module": "global",
@@ -241,14 +231,13 @@ async def test_news_lifecycle_assets_and_documents(
     assert doc_post.status_code == 200
     doc_etag = doc_post.headers["etag"]
 
-    docs_list = await client.get("/api/v1/documents?q=快速&module=global", cookies=cookies)
+    docs_list = await client.get("/api/v1/documents?q=快速&module=global", headers=read_headers)
     assert docs_list.status_code == 200
     assert docs_list.json()["data"]["total"] == 1
 
     doc_put = await client.put(
         "/api/v1/admin/documents/guide-start",
-        cookies=cookies,
-        headers={**headers, "If-Match": doc_etag},
+        headers={**write_headers, "If-Match": doc_etag},
         json={
             "id": "guide-start",
             "module": "global",
@@ -260,7 +249,7 @@ async def test_news_lifecycle_assets_and_documents(
     )
     assert doc_put.status_code == 200
 
-    exported = await client.get("/api/v1/admin/documents/export", cookies=cookies)
+    exported = await client.get("/api/v1/admin/documents/export", headers=read_headers)
     assert exported.status_code == 200
     assert "attachment" in exported.headers["content-disposition"]
     assert exported.json()["schema_version"] == 1
@@ -288,21 +277,21 @@ async def test_personal_messages_logs_and_web_endpoints(
     )
     await db_session.commit()
 
-    cookies, headers = await issue_auth_headers(fake_redis, user, test_settings)
+    read_headers, write_headers = await issue_auth_headers(fake_redis, user, test_settings)
 
-    msgs = await client.get("/api/v1/messages", cookies=cookies)
+    msgs = await client.get("/api/v1/messages", headers=read_headers)
     assert msgs.status_code == 200
     assert msgs.json()["data"]["unread"] == 1
 
-    read_resp = await client.post("/api/v1/messages/read-all", cookies=cookies, headers=headers)
+    read_resp = await client.post("/api/v1/messages/read-all", headers=write_headers)
     assert read_resp.status_code == 200
     assert read_resp.json()["data"]["items"][0]["read"] is True
 
-    logs = await client.get("/api/v1/operation-logs", cookies=cookies)
+    logs = await client.get("/api/v1/operation-logs", headers=read_headers)
     assert logs.status_code == 200
     assert logs.json()["data"]["total"] >= 1
 
-    boot = await client.get("/api/v1/frontend-bootstrap", cookies=cookies)
+    boot = await client.get("/api/v1/frontend-bootstrap", headers=read_headers)
     assert boot.status_code == 200
     assert boot.json()["data"]["identity"]["person_code"] == "E3001"
 

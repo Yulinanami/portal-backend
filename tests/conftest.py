@@ -179,15 +179,16 @@ async def issue_auth_headers(
     user: User,
     settings: Settings,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """签发真实 Redis 会话并返回 `(cookies, write_headers)`。"""
+    """签发真实 Redis 会话并返回 `(read_headers, write_headers)`。"""
     raw_token, sess_payload = await create_portal_session(
         redis_helper,
         user=user,
         settings=settings,
     )
-    cookies = {SESSION_COOKIE: raw_token}
-    headers = {
+    read_headers = {"Cookie": f"{SESSION_COOKIE}={raw_token}"}
+    write_headers = {
+        **read_headers,
         "Origin": "http://testserver",
         "X-CSRF-Token": str(sess_payload["csrf_token"]),
     }
-    return cookies, headers
+    return read_headers, write_headers

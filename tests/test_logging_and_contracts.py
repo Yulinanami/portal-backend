@@ -157,22 +157,21 @@ async def test_openapi_tags_and_pydantic_422_validation(
     }.issubset(path_tags)
 
     user = await make_user(db_session, employee_no="E9001", role_code="admin", name="契约校验")
-    cookies, headers = await issue_auth_headers(fake_redis, user, test_settings)
+    read_headers, write_headers = await issue_auth_headers(fake_redis, user, test_settings)
 
     bad_page = await client.get("/api/v1/news?page=0")
     assert bad_page.status_code == 422
     assert bad_page.json()["code"] == "INVALID_PARAMETERS"
 
-    bad_days = await client.get("/api/v1/model/overview?days=15", cookies=cookies)
+    bad_days = await client.get("/api/v1/model/overview?days=15", headers=read_headers)
     assert bad_days.status_code == 422
 
-    bad_read = await client.get("/api/v1/messages?read=invalid", cookies=cookies)
+    bad_read = await client.get("/api/v1/messages?read=invalid", headers=read_headers)
     assert bad_read.status_code == 422
 
     bad_key_id = await client.post(
         "/api/v1/model/keys/not-a-number/reveal",
-        cookies=cookies,
-        headers=headers,
+        headers=write_headers,
     )
     assert bad_key_id.status_code == 422
 
