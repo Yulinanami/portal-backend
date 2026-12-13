@@ -162,7 +162,7 @@ async def _newapi_start_url(
             http_client,
             "POST",
             state_url,
-            timeout=6.0,
+            timeout_seconds=6.0,
             json=payload,
             headers={"Accept": "application/json"},
         )
@@ -212,7 +212,7 @@ async def _research_start_url(
     url = f"{cleaned.rstrip('/')}/api/v1/auth/iam/authorize"
     try:
         resp = await auth_http_request(
-            http_client, "GET", url, timeout=8.0, headers={"Accept": "application/json"}
+            http_client, "GET", url, timeout_seconds=8.0, headers={"Accept": "application/json"}
         )
     except httpx.HTTPError as exc:
         raise PlatformSSOError("无法连接科研助手的单点登录接口，请确认网络和服务状态。") from exc
@@ -249,7 +249,7 @@ async def _dify_start_url(
                 http_client,
                 "POST",
                 url,
-                timeout=45.0,
+                timeout_seconds=45.0,
                 json=body,
                 headers={"X-Bridge-Secret": secret},
             )
@@ -279,7 +279,11 @@ async def _dify_start_url(
     login_ep = f"{cleaned_base.rstrip('/')}/console/api/enterprise/sso/oidc/login"
     try:
         resp = await auth_http_request(
-            http_client, "GET", login_ep, timeout=8.0, headers={"Accept": "application/json"}
+            http_client,
+            "GET",
+            login_ep,
+            timeout_seconds=8.0,
+            headers={"Accept": "application/json"},
         )
     except httpx.HTTPError as exc:
         raise PlatformSSOError("无法连接智能体平台的单点登录接口，请确认网络和服务状态。") from exc

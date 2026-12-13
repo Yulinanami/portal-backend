@@ -241,15 +241,15 @@ async def auth_http_request(
     method: str,
     url: str,
     *,
-    timeout: float,
+    timeout_seconds: float,
     **kwargs: Any,
 ) -> httpx.Response:
     """认证请求只复用连接池，保留注入客户端的配置，不追加平台 GET 重试。"""
     if http_client is not None:
         return await http_client.request(method, url, **kwargs)
     if _shared_enabled:
-        return await _shared_client(True).request(method, url, timeout=timeout, **kwargs)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        return await _shared_client(True).request(method, url, timeout=timeout_seconds, **kwargs)
+    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
         return await client.request(method, url, **kwargs)
 
 

@@ -52,7 +52,7 @@ class AsyncOIDCClient:
 
     async def _fetch_json(self, url: str) -> dict[str, Any]:
         try:
-            resp = await auth_http_request(self._injected_client, "GET", url, timeout=8.0)
+            resp = await auth_http_request(self._injected_client, "GET", url, timeout_seconds=8.0)
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -171,7 +171,7 @@ class AsyncOIDCClient:
                 self._injected_client,
                 "POST",
                 str(meta["token_endpoint"]),
-                timeout=8.0,
+                timeout_seconds=8.0,
                 data=payload,
                 headers={"Accept": "application/json"},
             )
