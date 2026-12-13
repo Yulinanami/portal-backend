@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from portal.schemas.common import (
     BlankFalse,
@@ -103,7 +103,9 @@ class NewsStatusUpdate(BaseModel):
 class NewsPublicListQuery(BaseModel):
     """公开新闻列表查询参数。"""
 
-    category: str = Field(default="", description="栏目标识，不传时查询全部可见栏目")
+    category: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="栏目标识，不传时查询全部可见栏目"
+    )
     page: int = Field(default=1, ge=1, le=500, description="页码（1–500）")
     page_size: int = Field(default=10, ge=1, le=50, description="每页条数（1–50）")
 
@@ -114,8 +116,12 @@ class AdminNewsListQuery(PaginationQuery):
     status: Literal["all", "draft", "published", "offline"] = Field(
         default="all", description="状态筛选：all / draft / published / offline"
     )
-    category: str = Field(default="", description="栏目标识筛选")
-    q: str = Field(default="", description="标题或摘要关键词搜索")
+    category: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="栏目标识筛选"
+    )
+    q: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="标题或摘要关键词搜索"
+    )
     page: int = Field(default=1, ge=1, le=500, description="页码（1–500）")
 
 

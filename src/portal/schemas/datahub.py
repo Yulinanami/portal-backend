@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from portal.schemas.common import DaysWindow, PaginationQuery
 
@@ -13,14 +13,18 @@ class DataStatisticsQuery(BaseModel):
     """数据加工统计查询参数。"""
 
     days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
-    scope: str = Field(default="", description="查询范围：self / platform")
+    scope: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="查询范围：self / platform"
+    )
 
 
 class DataCatalogQuery(PaginationQuery):
     """数据集目录分页筛选查询参数。"""
 
     scope: str = Field(default="", description="查询范围：self / platform")
-    q: str = Field(default="", description="数据集名称、主题或描述关键词")
+    q: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="数据集名称、主题或描述关键词"
+    )
     type: str = Field(
         default="", description="数据类型中文筛选：全部 / 图像 / 文本 / 问答对 / 结构化表格"
     )

@@ -206,19 +206,10 @@ async def get_operation_logs(
     db: DBSession,
     query: Annotated[OperationLogsQuery, Query()],
 ) -> ApiResponse[OperationLogListResponse]:
-    cleaned = OperationLogsQuery(
-        scope=query.scope,
-        audit=query.audit,
-        action=query.action.strip(),
-        result=query.result.strip(),
-        q=query.q.strip(),
-        page=query.page,
-        page_size=query.page_size,
-    )
     data = await query_operation_logs(
         db,
         actor=auth.user,
         owner_person_id=auth.person.id,
-        query=cleaned,
+        query=query,
     )
     return ok_envelope(response, data)

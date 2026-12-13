@@ -433,7 +433,7 @@ async def query_operation_logs(
     if query.result and query.result not in ("success", "failed", "denied"):
         raise HTTPException(400, "结果筛选不正确。")
 
-    is_audit = query.scope.strip() == "audit" or query.audit
+    is_audit = query.scope == "audit" or query.audit
     conds: list[Any] = []
     if is_audit:
         if actor.role_code not in ("admin", "super_admin"):

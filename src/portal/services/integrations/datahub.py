@@ -339,7 +339,7 @@ async def fetch_catalog(
             )
         )
 
-    keyword = query.q.strip().casefold()
+    keyword = query.q.casefold()
     category = query.type
     filtered = [
         item

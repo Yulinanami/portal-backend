@@ -49,13 +49,12 @@ async def list_people(
     p, s = query.page, query.page_size
 
     conds: list[Any] = []
-    keyword = query.q.strip()
-    if keyword:
+    if query.q:
         conds.append(
             or_(
-                User.name.icontains(keyword, autoescape=True),
-                User.employee_no.icontains(keyword, autoescape=True),
-                User.email.icontains(keyword, autoescape=True),
+                User.name.icontains(query.q, autoescape=True),
+                User.employee_no.icontains(query.q, autoescape=True),
+                User.email.icontains(query.q, autoescape=True),
             )
         )
     if query.department:

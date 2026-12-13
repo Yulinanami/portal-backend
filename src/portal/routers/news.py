@@ -95,14 +95,7 @@ async def public_news_list(
     db: DBSession,
     query: Annotated[NewsPublicListQuery, Query()],
 ) -> ApiResponse[NewsListResponse]:
-    data = await list_public_articles(
-        db,
-        NewsPublicListQuery(
-            category=query.category.strip(),
-            page=query.page,
-            page_size=query.page_size,
-        ),
-    )
+    data = await list_public_articles(db, query)
     return ok_envelope(response, data, meta=PUBLIC_META, cache_control=SHORT_CACHE)
 
 
@@ -169,16 +162,7 @@ async def admin_news_list(
     db: DBSession,
     query: Annotated[AdminNewsListQuery, Query()],
 ) -> ApiResponse[AdminNewsListResponse]:
-    data = await list_admin_articles(
-        db,
-        AdminNewsListQuery(
-            status=query.status,
-            category=query.category.strip(),
-            q=query.q.strip(),
-            page=query.page,
-            page_size=query.page_size,
-        ),
-    )
+    data = await list_admin_articles(db, query)
     return ok_envelope(response, data)
 
 

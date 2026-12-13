@@ -39,7 +39,7 @@ async def data_statistics(
     model_out, meta = await fetch_statistics(
         session=db,
         user=auth.user,
-        scope=query.scope.strip(),
+        scope=query.scope,
         days=query.days,
         settings=settings,
         redis_helper=redis_helper,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -49,7 +50,9 @@ class PersonUpdate(PersonCreate):
 class PeopleQuery(PaginationQuery):
     """人员分页筛选查询参数。"""
 
-    q: str = Field(default="", description="姓名、工号或邮箱关键词")
+    q: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="姓名、工号或邮箱关键词"
+    )
     department: str = Field(default="", description="部门名称筛选")
     group: str = Field(default="", description="课题组名称筛选")
     role: str = Field(default="", description="角色名称筛选")

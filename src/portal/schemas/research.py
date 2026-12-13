@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from portal.schemas.common import DaysWindow
 
@@ -13,7 +13,9 @@ class ResearchOverviewQuery(BaseModel):
     """科研助手概览查询参数。"""
 
     days: DaysWindow = Field(default=DaysWindow.THIRTY, description="统计天数，仅支持 7 或 30")
-    scope: str = Field(default="", description="查询范围：self / platform")
+    scope: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="查询范围：self / platform"
+    )
 
 
 class ResearchStatsOverviewResponse(BaseModel):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from portal.schemas.common import BlankFalse, DaysWindow, PaginationQuery, TaskRecordResponse
 
@@ -57,13 +57,21 @@ class MessagesQuery(PaginationQuery):
 class OperationLogsQuery(PaginationQuery):
     """操作日志与审计日志查询参数。"""
 
-    scope: str = Field(default="", description="范围：audit 表示管理员查看全站审计日志")
+    scope: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="范围：audit 表示管理员查看全站审计日志"
+    )
     audit: Annotated[bool, BlankFalse] = Field(
         default=False, description="传 1 或 true 时查看全站审计日志"
     )
-    action: str = Field(default="", description="按动作标识精确筛选")
-    result: str = Field(default="", description="按结果筛选：success / failed / denied")
-    q: str = Field(default="", description="操作人、动作或对象关键词")
+    action: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="按动作标识精确筛选"
+    )
+    result: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="按结果筛选：success / failed / denied"
+    )
+    q: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="操作人、动作或对象关键词"
+    )
     page_size: int = Field(default=100, ge=1, le=200, description="每页条数（1–200）")
 
 
