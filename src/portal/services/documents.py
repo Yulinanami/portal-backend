@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import LargeBinary, cast, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.core.pagination import slice_page_items
@@ -50,30 +50,9 @@ async def _library_revision(session: AsyncSession) -> int:
     return int(sys_row.manual_library_version)
 
 
-async def _list_all_documents(
-    session: AsyncSession,
-    *,
-    q: str = "",
-    module: str = "",
-    kind: str = "",
-) -> tuple[list[DocumentResponse], int]:
-    rows = list(
-        (
-            await session.scalars(
-                select(Manual).order_by(Manual.module_code.asc(), Manual.id.asc())
-            )
-        ).all()
-    )
-    items = [serialize_document(r) for r in rows]
-    q_norm = q.strip().casefold()
-    if q_norm:
-        items = [d for d in items if q_norm in (d.title + d.markdown).casefold()]
-    if module:
-        items = [d for d in items if d.module == module]
-    if kind:
-        items = [d for d in items if d.kind == kind]
-    lib_rev = await _library_revision(session)
-    return items, lib_rev
+async def _list_all_documents(session: AsyncSession) -> tuple[list[DocumentResponse], int]:
+    rows = await session.scalars(select(Manual).order_by(Manual.module_code, Manual.id))
+    return [serialize_document(row) for row in rows], await _library_revision(session)
 
 
 async def list_documents_page(
@@ -81,17 +60,32 @@ async def list_documents_page(
     query: DocumentListQuery,
 ) -> DocumentListResponse:
     """分页筛选文档库，同时保留全量字段与全局版本号。"""
-    items, lib_rev = await _list_all_documents(
-        session,
-        q=query.q,
-        module=query.module,
-        kind=query.kind,
-    )
-    paged, page, page_size, total = slice_page_items(
-        items,
-        page=query.page,
-        page_size=query.page_size,
-    )
+    filters = []
+    if query.module:
+        # 保持原有字符串精确匹配，避免 MySQL 默认排序规则忽略大小写。
+        filters.append(cast(Manual.module_code, LargeBinary) == query.module.encode())
+    if query.kind:
+        is_api = cast(Manual.kind, LargeBinary) == b"api"
+        if query.kind == "接入文档":
+            filters.append(is_api)
+        elif query.kind == "操作指南":
+            filters.append(~is_api)
+        else:
+            filters.append(false())
+
+    stmt = select(Manual).where(*filters).order_by(Manual.module_code, Manual.id)
+    page, page_size = query.page, query.page_size
+    keyword = query.q.strip().casefold()
+    if keyword:
+        rows = await session.scalars(stmt)
+        matches = [row for row in rows if keyword in (row.title + row.markdown).casefold()]
+        current, _, _, total = slice_page_items(matches, page=page, page_size=page_size)
+    else:
+        total = int(await session.scalar(select(func.count(Manual.id)).where(*filters)) or 0)
+        rows = await session.scalars(stmt.offset((page - 1) * page_size).limit(page_size))
+        current = list(rows)
+    paged = [serialize_document(row) for row in current]
+    lib_rev = await _library_revision(session)
     return DocumentListResponse(
         items=paged,
         documents=paged,
