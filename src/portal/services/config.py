@@ -19,6 +19,7 @@ from portal.schemas.config import (
     PlatformCardResponse,
     PlatformEndpointsMapResponse,
     PlatformFeatureResponse,
+    PlatformsResponse,
     PortalUrlsMapResponse,
     SettingsResponse,
     SettingsUpdate,
@@ -48,11 +49,9 @@ async def build_config_and_platforms(
     if not bypass_cache:
         try:
             cached = await redis_helper.get_json(CONFIG_SNAPSHOT_KEY)
-            if isinstance(cached, dict) and "config" in cached and "items" in cached:
-                return (
-                    SettingsResponse.model_validate(cached["config"]),
-                    [PlatformCardResponse.model_validate(item) for item in cached["items"]],
-                )
+            if cached is not None:
+                snapshot = PlatformsResponse.model_validate(cached)
+                return snapshot.config, snapshot.items
         except (RedisError, ValueError):
             pass
 
@@ -187,13 +186,10 @@ async def build_config_and_platforms(
         library_revision=int(sys_row.manual_library_version),
     )
     try:
-        snapshot = {
-            "config": config_data.model_dump(mode="json"),
-            "items": [card.model_dump(mode="json") for card in card_items],
-        }
+        snapshot = PlatformsResponse(config=config_data, items=card_items)
         await redis_helper.set_json(
             CONFIG_SNAPSHOT_KEY,
-            snapshot,
+            snapshot.model_dump(mode="json"),
             ttl_seconds=CONFIG_SNAPSHOT_TTL,
         )
     except RedisError:
