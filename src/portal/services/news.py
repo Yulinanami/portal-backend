@@ -512,8 +512,7 @@ async def save_article(
     now = utcnow_naive()
     old: NewsArticle | None = None
     if news_id is not None:
-        stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
-        old = await session.scalar(stmt)
+        old = await session.get(NewsArticle, news_id, with_for_update=True)
         if old is None:
             raise HTTPException(404, "这条新闻不存在。")
         assert_version(old.row_version, expected_version)
@@ -596,8 +595,7 @@ async def change_article_status(
     client_ip: str,
 ) -> NewsStatusResponse:
     """按状态机变更文章状态。"""
-    stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
-    art = await session.scalar(stmt)
+    art = await session.get(NewsArticle, news_id, with_for_update=True)
     if art is None:
         raise HTTPException(404, "这条新闻不存在。")
     assert_version(art.row_version, expected_version)
@@ -643,8 +641,7 @@ async def delete_article(
     client_ip: str,
 ) -> DeleteResponse:
     """删除新闻文章并记录审计日志。"""
-    stmt = select(NewsArticle).where(NewsArticle.id == news_id).with_for_update()
-    art = await session.scalar(stmt)
+    art = await session.get(NewsArticle, news_id, with_for_update=True)
     if art is None:
         raise HTTPException(404, "这条新闻不存在。")
     assert_version(art.row_version, expected_version)
@@ -679,8 +676,7 @@ async def save_category(
     """新增或更新新闻栏目，保证至少一个显示中的栏目。"""
     current: NewsCategory | None = None
     if category_id is not None:
-        stmt = select(NewsCategory).where(NewsCategory.id == category_id).with_for_update()
-        current = await session.scalar(stmt)
+        current = await session.get(NewsCategory, category_id, with_for_update=True)
         if current is None:
             raise HTTPException(404, "栏目不存在。")
         assert_version(current.row_version, expected_version)
@@ -781,8 +777,7 @@ async def delete_category(
     client_ip: str,
 ) -> DeleteResponse:
     """删除空新闻栏目，防止删光可见栏目或删除仍含文章的栏目。"""
-    stmt = select(NewsCategory).where(NewsCategory.id == category_id).with_for_update()
-    current = await session.scalar(stmt)
+    current = await session.get(NewsCategory, category_id, with_for_update=True)
     if current is None:
         raise HTTPException(404, "栏目不存在。")
     assert_version(current.row_version, expected_version)

@@ -195,8 +195,7 @@ async def save_person(
 
     old: User | None = None
     if user_id is not None:
-        stmt = select(User).where(User.id == user_id).with_for_update()
-        old = await session.scalar(stmt)
+        old = await session.get(User, user_id, with_for_update=True)
         if old is None:
             raise HTTPException(404, "人员不存在。")
         assert_version(old.row_version, expected_version)
@@ -304,8 +303,7 @@ async def unbind_person_identity(
     client_ip: str,
 ) -> PersonResponse:
     """解绑旧身份源绑定，允许人员在下次统一认证时重新绑定。"""
-    stmt = select(User).where(User.id == user_id).with_for_update()
-    target = await session.scalar(stmt)
+    target = await session.get(User, user_id, with_for_update=True)
     if target is None:
         raise HTTPException(404, "人员不存在。")
     assert_version(target.row_version, expected_version)

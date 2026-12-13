@@ -135,8 +135,7 @@ async def _upsert_document_in_tx(
     force_update: bool | None = None,
 ) -> Manual:
     raw_id = payload.id
-    man_stmt = select(Manual).where(Manual.id == raw_id).with_for_update()
-    old = await session.scalar(man_stmt)
+    old = await session.get(Manual, raw_id, with_for_update=True)
 
     if force_update is False and old is not None:
         raise HTTPException(409, "文档已存在。")

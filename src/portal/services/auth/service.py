@@ -352,8 +352,7 @@ async def bind_sso_user(
     user: User | None = None
     employee_changed = False
     if identity is not None:
-        user_stmt = select(User).where(User.id == identity.user_id).with_for_update()
-        user = await session.scalar(user_stmt)
+        user = await session.get(User, identity.user_id, with_for_update=True)
     else:
         user_stmt = select(User).where(User.employee_no == employee).with_for_update()
         user = await session.scalar(user_stmt)

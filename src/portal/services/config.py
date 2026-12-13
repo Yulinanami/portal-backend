@@ -209,8 +209,7 @@ async def save_admin_settings(
     redis_helper: RedisHelper,
 ) -> SettingsResponse:
     """更新外部接入端点与子平台入口并清理配置快照与 OIDC 缓存。"""
-    stmt = select(SystemSetting).where(SystemSetting.id == 1).with_for_update()
-    sys_row = await session.scalar(stmt)
+    sys_row = await session.get(SystemSetting, 1, with_for_update=True)
     if sys_row is None:
         raise HTTPException(503, "门户配置尚未初始化。")
     assert_version(sys_row.row_version, expected_version)
