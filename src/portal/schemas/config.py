@@ -38,7 +38,7 @@ OptionalHttpUrl = Annotated[str, AfterValidator(_validate_optional_http_url)]
 class EndpointsUpdate(BaseModel):
     """接入平台基础地址配置。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     model: OptionalHttpUrl = Field(description="模型服务（NewAPI）基础地址")
     agent: OptionalHttpUrl = Field(description="智能体平台（Dify）基础地址")
@@ -49,7 +49,7 @@ class EndpointsUpdate(BaseModel):
 class PortalUrlsUpdate(BaseModel):
     """门户直达子平台地址配置。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     assistant: OptionalHttpUrl = Field(description="科研助手入口地址")
     data: OptionalHttpUrl = Field(description="数据加工入口地址")
@@ -57,8 +57,6 @@ class PortalUrlsUpdate(BaseModel):
 
 class SettingsUpdate(BaseModel):
     """更新管理员系统配置请求体。"""
-
-    model_config = ConfigDict(extra="ignore")
 
     endpoints: EndpointsUpdate = Field(description="外部服务基础地址配置")
     urls: PortalUrlsUpdate = Field(description="门户直达子平台地址配置")

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Query, Response
 
 from portal.core.responses import current_request_id, ok_envelope
-from portal.core.security import parse_if_match
+from portal.core.security import ExpectedVersion
 from portal.schemas.auth import PersonResponse
 from portal.schemas.common import ApiResponse
 from portal.schemas.users import (
@@ -67,14 +67,13 @@ async def create_person(
 @router.patch("/api/v1/admin/people/{user_id}", response_model=ApiResponse[PersonResponse])
 async def update_person(
     user_id: int,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     settings: AppSettings,
     payload: PersonUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[PersonResponse]:
-    expected = parse_if_match(request)
     saved = await save_person(
         db,
         actor=auth.user,
@@ -91,13 +90,12 @@ async def update_person(
 @router.post("/api/v1/admin/people/{user_id}/unbind", response_model=ApiResponse[PersonResponse])
 async def unbind_person(
     user_id: int,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     settings: AppSettings,
+    expected: ExpectedVersion,
 ) -> ApiResponse[PersonResponse]:
-    expected = parse_if_match(request)
     saved = await unbind_person_identity(
         db,
         actor=auth.user,

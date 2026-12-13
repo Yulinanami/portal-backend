@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import secrets
+from typing import Annotated
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 
 from portal.core.config import get_settings, normalize_origin
 
@@ -74,9 +75,8 @@ def check_csrf(request: Request, expected_csrf: str) -> None:
         raise HTTPException(403, "CSRF 校验失败，请刷新页面后重试。")
 
 
-def parse_if_match(request: Request, body_version: int | None = None) -> int | None:
+def parse_if_match_header(header: str | None, body_version: int | None = None) -> int | None:
     """优先提取请求头 If-Match，兼容部分页面从 JSON 体传入预期版本号。"""
-    header = request.headers.get("if-match")
     if header is not None:
         cleaned = header.strip().strip('"').removeprefix("W/").strip('"')
         if cleaned.isdigit():
@@ -85,6 +85,16 @@ def parse_if_match(request: Request, body_version: int | None = None) -> int | N
     if body_version is not None:
         return int(body_version)
     return None
+
+
+def get_if_match_version(
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> int | None:
+    """FastAPI 依赖：提取并校验请求头 If-Match 乐观锁版本号。"""
+    return parse_if_match_header(if_match)
+
+
+ExpectedVersion = Annotated[int | None, Depends(get_if_match_version)]
 
 
 def assert_version(current: int, expected: int | None) -> None:

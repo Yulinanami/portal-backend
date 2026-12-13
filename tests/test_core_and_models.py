@@ -9,13 +9,12 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.datastructures import Headers
 
 from portal.cli import run_bootstrap
 from portal.core.config import Settings, clear_settings_cache
 from portal.core.crypto import TokenCipher, hash_password, verify_and_update_password
 from portal.core.pagination import slice_page_items
-from portal.core.security import parse_if_match
+from portal.core.security import parse_if_match_header
 from portal.models import AboutPage, NewsCategory, Platform, SystemSetting, User
 
 
@@ -35,13 +34,9 @@ def test_crypto_and_pagination_helpers() -> None:
 
 
 def test_parse_if_match_variants() -> None:
-    class _Req:
-        def __init__(self, headers: dict[str, str]) -> None:
-            self.headers = Headers(headers)
-
-    assert parse_if_match(_Req({})) is None
-    assert parse_if_match(_Req({"If-Match": '"3"'})) == 3
-    assert parse_if_match(_Req({"If-Match": 'W/"7"'})) == 7
+    assert parse_if_match_header(None) is None
+    assert parse_if_match_header('"3"') == 3
+    assert parse_if_match_header('W/"7"') == 7
 
 
 async def test_bootstrap_idempotency(

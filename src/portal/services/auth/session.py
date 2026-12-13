@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 import structlog
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.core.config import Settings, get_settings
@@ -19,7 +19,7 @@ from portal.core.security import check_csrf, check_origin
 from portal.database import get_db, release_readonly_session
 from portal.models import User
 from portal.schemas.auth import PersonResponse
-from portal.schemas.common import PublicContextResponse
+from portal.schemas.common import BlankFalse, PublicContextResponse
 from portal.services.auth.service import load_user_bundle
 from portal.services.auth.sso_platforms import resolve_effective_issuer
 
@@ -197,6 +197,11 @@ def public_context(auth: AuthContext | None) -> PublicContextResponse:
     )
 
 
+def get_bypass_cache(refresh: Annotated[bool, BlankFalse, Query()] = False) -> bool:
+    """FastAPI 依赖：解析强制刷新缓存参数 `refresh`。"""
+    return refresh
+
+
 CurrentUser = Annotated[AuthContext, Depends(require_user)]
 CurrentWriteUser = Annotated[AuthContext, Depends(require_write_user)]
 CurrentAdmin = Annotated[AuthContext, Depends(require_admin)]
@@ -206,3 +211,4 @@ OptionalAuth = Annotated[AuthContext | None, Depends(get_optional_auth_context)]
 DBSession = Annotated[AsyncSession, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 CacheRedis = Annotated[RedisHelper, Depends(get_redis_helper)]
+BypassCache = Annotated[bool, Depends(get_bypass_cache)]

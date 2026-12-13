@@ -13,8 +13,8 @@
   - 管理登录入口 `/admin-login` 启用失败锁定与请求频率限制，写操作接口统一校验 `Origin`、`Referer` 请求来源与 `X-CSRF-Token` 请求头。
   - 用户绑定的上游平台凭据使用 `Fernet` 加密保存，代理请求按用户与作用域缓存结果，并在上游异常时触发熔断保护。
 - **业务模块与外部平台集成**：
-  - 门户自有业务提供首页引导、中心概况、新闻与本地图片管理、手册文档、用户与角色管理、平台接入配置及个人消息与日志功能。
-  - 外部系统适配器覆盖 `aistation`、`newapi`、`dify`、`research` 和 `datahub` 五个平台，公共请求发送、缓存与权限范围校验由 `integrations/base.py` 统一实现。
+  - 门户自有业务提供首页引导、中心概况、新闻与本地图片管理、手册文档、用户与角色管理、平台接入配置及个人消息与日志功能，请求、查询与响应均通过 Pydantic 模型声明。
+  - 外部系统适配器覆盖 `aistation`、`newapi`、`dify`、`research` 和 `datahub` 五个平台，公共请求发送、缓存与权限范围校验由 `services/integrations/base.py` 统一实现。
 - **复用前端资源与开发证书**：构建容器镜像时直接读取 `../portal-project/frontend` 目录下的前端构建产物，并挂载 `../portal-project/src/portal/certs` 作为默认开发 TLS 证书目录。
 
 ---
@@ -26,14 +26,16 @@ portal-backend/
 ├── src/portal/
 │   ├── main.py             # FastAPI 应用入口与生命周期管理
 │   ├── cli.py              # 命令行工具，提供 init 与 bootstrap 初始化命令
-│   ├── auth/               # 本地登录、外部单点登录回调与会话校验
-│   ├── core/               # 基础配置、加密工具、数据库连接、Redis、日志与统一响应
-│   ├── db/                 # SQLAlchemy 2.0 数据表模型定义
-│   ├── modules/            # 业务模块，包含概况、配置、文档、新闻、个人中心、用户与首页
-│   └── integrations/       # 外部平台集成封装，包含公共基类和五个上游适配器
+│   ├── database.py         # SQLAlchemy 2.0 异步数据库引擎与会话依赖
+│   ├── core/               # 配置、加密、安全校验、限流、Redis、分页、日志与响应封套
+│   ├── models/             # SQLAlchemy 2.0 数据表模型定义
+│   ├── schemas/            # 全站请求、查询与响应 Pydantic 模型定义
+│   ├── services/           # 认证、业务模块与外部平台集成服务实现
+│   └── routers/            # FastAPI 路由注册与请求响应契约绑定
 ├── alembic/                # Alembic 数据库版本迁移脚本
 ├── docker/
 │   ├── entrypoint.sh       # 容器启动入口脚本，区分初始化与服务运行模式
+│   ├── fluent-bit/         # Fluent Bit 日志采集与 Elasticsearch 输出配置
 │   └── nginx/portal.conf   # Nginx HTTPS 反向代理配置
 ├── tests/                  # Pytest 自动化测试套件
 ├── docs/                   # 架构设计、数据库设计、接口文档与开发日志

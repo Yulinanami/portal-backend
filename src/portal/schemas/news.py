@@ -24,7 +24,7 @@ NewsStatus = Literal["draft", "published", "offline"]
 class NewsArticleCreate(BaseModel):
     """创建新闻/通知文章请求。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     title: str = Field(min_length=1, max_length=MAX_TITLE, description="文章标题，1–120 字")
     category_code: str = Field(min_length=1, description="所属栏目标识")
@@ -53,7 +53,7 @@ class NewsArticleUpdate(NewsArticleCreate):
 class NewsCategoryCreate(BaseModel):
     """新增新闻栏目请求（`code` 与 `name` 必填）。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     code: str = Field(
         pattern=CODE_PATTERN,
@@ -69,7 +69,7 @@ class NewsCategoryCreate(BaseModel):
 class NewsCategoryUpdate(BaseModel):
     """编辑新闻栏目局部更新请求；未设置字段保持原值不变。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     code: Annotated[str | None, BlankNone] = Field(
         default=None,
@@ -90,16 +90,12 @@ class NewsCategoryUpdate(BaseModel):
 class NewsAssetUpload(BaseModel):
     """上传新闻封面或正文插图请求。"""
 
-    model_config = ConfigDict(extra="ignore")
-
     mime: str = Field(description="声明图片 MIME：image/png、image/jpeg、image/webp、image/gif")
     data_base64: str = Field(description="Base64 编码图片内容，可带 data URI 前缀")
 
 
 class NewsStatusUpdate(BaseModel):
     """变更文章发布状态请求。"""
-
-    model_config = ConfigDict(extra="ignore")
 
     status: NewsStatus = Field(description="目标状态：draft / published / offline")
 
@@ -125,8 +121,6 @@ class AdminNewsListQuery(PaginationQuery):
 
 class NewsCategoryResponse(BaseModel):
     """公开栏目列表项。"""
-
-    model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="栏目 ID")
     code: str = Field(description="栏目标识")

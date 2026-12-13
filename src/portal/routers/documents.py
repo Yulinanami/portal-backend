@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from portal.core.responses import current_request_id, ok_envelope
-from portal.core.security import parse_if_match
+from portal.core.security import ExpectedVersion
 from portal.schemas.common import ApiResponse
 from portal.schemas.documents import (
     DocumentCreate,
@@ -49,13 +49,12 @@ async def get_documents(
 
 @router.post("/api/v1/admin/documents/import", response_model=ApiResponse[DocumentImportResponse])
 async def import_documents(
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: DocumentImportRequest,
+    expected: ExpectedVersion,
 ) -> ApiResponse[DocumentImportResponse]:
-    expected = parse_if_match(request)
     res = await import_documents_library(
         db,
         actor=auth.user,
@@ -111,13 +110,12 @@ async def create_document(
 )
 async def update_document(
     document_id: str,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: DocumentUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[DocumentSaveResponse]:
-    expected = parse_if_match(request)
     saved = await save_single_document(
         db,
         actor=auth.user,

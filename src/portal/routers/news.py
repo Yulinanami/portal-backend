@@ -6,7 +6,7 @@ import base64
 import binascii
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 
 from portal.core.responses import (
@@ -15,7 +15,7 @@ from portal.core.responses import (
     current_request_id,
     ok_envelope,
 )
-from portal.core.security import parse_if_match
+from portal.core.security import ExpectedVersion
 from portal.schemas.common import ApiResponse, DeleteResponse, PublicContextResponse
 from portal.schemas.news import (
     AdminNewsCategoryListResponse,
@@ -220,13 +220,12 @@ async def create_category(
 )
 async def update_category(
     category_id: int,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: NewsCategoryUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[NewsCategoryMutationResponse]:
-    expected = parse_if_match(request)
     saved = await save_category(
         db,
         actor=auth.user,
@@ -245,12 +244,11 @@ async def update_category(
 )
 async def remove_category(
     category_id: int,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
+    expected: ExpectedVersion,
 ) -> ApiResponse[DeleteResponse]:
-    expected = parse_if_match(request)
     deleted = await delete_category(
         db,
         actor=auth.user,
@@ -342,14 +340,13 @@ async def create_news(
 @router.put("/api/v1/admin/news/{value}", response_model=ApiResponse[AdminNewsDetailResponse])
 async def update_news(
     value: str,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: NewsArticleUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[AdminNewsDetailResponse]:
     target = _parse_news_id(value)
-    expected = parse_if_match(request)
     saved = await save_article(
         db,
         actor=auth.user,
@@ -365,14 +362,13 @@ async def update_news(
 @router.patch("/api/v1/admin/news/{value}/status", response_model=ApiResponse[NewsStatusResponse])
 async def patch_news_status(
     value: str,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: NewsStatusUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[NewsStatusResponse]:
     target = _parse_news_id(value)
-    expected = parse_if_match(request)
     saved = await change_article_status(
         db,
         actor=auth.user,
@@ -388,13 +384,12 @@ async def patch_news_status(
 @router.delete("/api/v1/admin/news/{value}", response_model=ApiResponse[DeleteResponse])
 async def remove_news(
     value: str,
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
+    expected: ExpectedVersion,
 ) -> ApiResponse[DeleteResponse]:
     target = _parse_news_id(value)
-    expected = parse_if_match(request)
     deleted = await delete_article(
         db,
         actor=auth.user,

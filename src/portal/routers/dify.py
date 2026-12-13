@@ -18,6 +18,7 @@ from portal.schemas.dify import (
 )
 from portal.services.auth.session import (
     AppSettings,
+    BypassCache,
     CacheRedis,
     CurrentUser,
     CurrentWriteUser,
@@ -84,56 +85,56 @@ async def set_favorite(
 
 @router.get("/api/v1/agents", response_model=ApiResponse[AgentListResponse])
 async def list_agents(
-    request: Request,
     response: Response,
     _auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[AgentListQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[AgentListResponse]:
     model_out, meta = await fetch_agents_list(
         session=db,
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/agent-templates", response_model=ApiResponse[AgentTemplatesResponse])
 async def list_agent_templates(
-    request: Request,
     response: Response,
     _auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    bypass_cache: BypassCache,
 ) -> ApiResponse[AgentTemplatesResponse]:
     model_out, meta = await fetch_agent_templates(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/agents/snapshot", response_model=ApiResponse[AgentSnapshotResponse])
 async def get_agents_snapshot(
-    request: Request,
     response: Response,
     _auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    bypass_cache: BypassCache,
 ) -> ApiResponse[AgentSnapshotResponse]:
     model_out, meta = await fetch_agent_snapshot(
         session=db,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -147,6 +148,7 @@ async def get_agent_subsection(
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    bypass_cache: BypassCache,
 ) -> ApiResponse[AgentSubsectionResponse]:
     section = "conversations" if request.url.path.endswith("/agent-sessions") else "datasets"
     res = await fetch_agent_section(
@@ -154,7 +156,7 @@ async def get_agent_subsection(
         section=section,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(
         response,

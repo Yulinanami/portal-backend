@@ -21,14 +21,13 @@ from portal.schemas.common import PaginationQuery
 class PersonCreate(BaseModel):
     """创建或更新人员请求；超级管理员禁分配拦截（403）由 service 负责。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     code: str = Field(min_length=1, max_length=64, description="工号，1–64 字符")
     name: str = Field(min_length=1, max_length=120, description="姓名，1–120 字符")
-    email: Annotated[
-        Annotated[EmailStr, Field(max_length=254)] | Literal[""],
-        BeforeValidator(clean_email),
-    ] = Field(default="", description="邮箱地址（可选）")
+    email: Annotated[EmailStr | Literal[""], BeforeValidator(clean_email)] = Field(
+        default="", description="邮箱地址（可选）"
+    )
     department: str = Field(default="", max_length=120, description="部门名称")
     group: str = Field(
         default="", max_length=120, description="课题组名称（填写时须同时填写部门）"

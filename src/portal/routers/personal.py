@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Query, Response
 
 from portal.core.responses import current_request_id, ok_envelope
 from portal.schemas.common import ApiResponse
@@ -25,6 +25,7 @@ from portal.schemas.personal import (
 )
 from portal.services.auth.session import (
     AppSettings,
+    BypassCache,
     CacheRedis,
     CurrentUser,
     CurrentWriteUser,
@@ -45,13 +46,13 @@ router = APIRouter(tags=["personal"])
 
 @router.get("/api/v1/personal/records", response_model=ApiResponse[PersonalRecordsResponse])
 async def personal_records(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[PersonalRecordsQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[PersonalRecordsResponse]:
     data = await fetch_personal_records(
         session=db,
@@ -61,22 +62,21 @@ async def personal_records(
         page_size=query.page_size,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, data)
 
 
 @router.get("/api/v1/personal/home", response_model=ApiResponse[PersonalHomeResponse])
 async def personal_home(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[PersonalHomeQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[PersonalHomeResponse]:
-    bypass = bool(getattr(request.state, "bypass_cache", False))
     records = await fetch_personal_records(
         session=db,
         user=auth.user,
@@ -85,14 +85,14 @@ async def personal_home(
         page_size=100,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bypass,
+        bypass_cache=bypass_cache,
     )
     await sync_user_messages(
         db,
         user=auth.user,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bypass,
+        bypass_cache=bypass_cache,
     )
     msgs = await list_user_messages(
         db,
@@ -114,13 +114,13 @@ async def personal_home(
 
 @router.get("/api/v1/personal/overview", response_model=ApiResponse[PersonalOverviewResponse])
 async def personal_overview(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[PersonalOverviewQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[PersonalOverviewResponse]:
     data = await personal_overview_payload(
         session=db,
@@ -128,27 +128,27 @@ async def personal_overview(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, data)
 
 
 @router.get("/api/v1/messages", response_model=ApiResponse[MessageListResponse])
 async def get_messages(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[MessagesQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[MessageListResponse]:
     await sync_user_messages(
         db,
         user=auth.user,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     data = await list_user_messages_page(
         db,

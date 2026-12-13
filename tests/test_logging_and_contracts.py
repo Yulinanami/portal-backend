@@ -175,3 +175,15 @@ async def test_openapi_tags_and_pydantic_422_validation(
         headers=headers,
     )
     assert bad_key_id.status_code == 422
+
+    about_put_params = {
+        (p.get("in"), p.get("name"))
+        for p in spec["paths"]["/api/v1/admin/about"]["put"].get("parameters", [])
+    }
+    assert ("header", "If-Match") in about_put_params
+
+    platforms_get_params = {
+        (p.get("in"), p.get("name"))
+        for p in spec["paths"]["/api/v1/platforms"]["get"].get("parameters", [])
+    }
+    assert ("query", "refresh") in platforms_get_params

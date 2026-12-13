@@ -78,8 +78,6 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        refresh = request.query_params.get("refresh") in ("1", "true", "yes")
-        request.state.bypass_cache = refresh
         path = request.url.path
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(

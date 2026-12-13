@@ -14,8 +14,6 @@ NotificationIdStr = Annotated[str, Field(pattern=r"^[0-9]+$")]
 class MessageReadAllRequest(BaseModel):
     """批量已读请求：不传 `notification_ids` 表示按当前用户全部未读置已读。"""
 
-    model_config = ConfigDict(extra="ignore")
-
     notification_ids: list[NotificationIdStr] | None = Field(
         default=None,
         max_length=1000,

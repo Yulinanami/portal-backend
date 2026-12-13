@@ -11,7 +11,7 @@ MAX_ORG_CHARS = 50_000
 class AboutUpdate(BaseModel):
     """更新中心概况请求体。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     intro_markdown: str = Field(
         min_length=1, max_length=MAX_INTRO_CHARS, description="中心简介 Markdown 正文，不能为空"

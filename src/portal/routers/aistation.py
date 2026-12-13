@@ -29,6 +29,7 @@ from portal.schemas.aistation import (
 from portal.schemas.common import ApiResponse
 from portal.services.auth.session import (
     AppSettings,
+    BypassCache,
     CacheRedis,
     CurrentAdmin,
     CurrentUser,
@@ -57,13 +58,13 @@ router = APIRouter(tags=["compute"])
 
 @router.get("/api/v1/dashboard/resources", response_model=ApiResponse[ComputeResourcesResponse])
 async def dashboard_resources(
-    request: Request,
     response: Response,
     _auth: CurrentAdmin,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ComputeResourcesQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeResourcesResponse]:
     model_out, meta = await fetch_dashboard_resources(
         session=db,
@@ -71,20 +72,20 @@ async def dashboard_resources(
         redis_helper=redis_helper,
         gpu_model=query.gpu_model,
         days=query.days,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/dashboard/rankings", response_model=ApiResponse[ComputeRankingsResponse])
 async def dashboard_rankings(
-    request: Request,
     response: Response,
     _auth: CurrentAdmin,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ComputeRankingsQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeRankingsResponse]:
     model_out, meta = await fetch_dashboard_rankings(
         session=db,
@@ -92,7 +93,7 @@ async def dashboard_rankings(
         redis_helper=redis_helper,
         scope=query.scope,
         days=query.days,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -100,19 +101,19 @@ async def dashboard_rankings(
 @router.get("/api/v1/compute/overview", response_model=ApiResponse[ComputeOverviewResponse])
 @router.get("/api/aistation/overview", response_model=ApiResponse[ComputeOverviewResponse])
 async def compute_overview(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeOverviewResponse]:
     model_out, meta = await fetch_compute_overview(
         session=db,
         user=auth.user,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -152,6 +153,7 @@ async def compute_lists(
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ComputeListQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeListResponse]:
     kind = "compute_jobs" if request.url.path.endswith("/jobs") else "compute_services"
     model_out, meta = await fetch_compute_jobs_or_services(
@@ -161,20 +163,20 @@ async def compute_lists(
         redis_helper=redis_helper,
         query=query,
         list_kind=kind,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/compute/images", response_model=ApiResponse[ComputeImageListResponse])
 async def compute_images(
-    request: Request,
     response: Response,
     _auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ComputeImagesQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeImageListResponse]:
     model_out, meta = await fetch_compute_images(
         session=db,
@@ -183,7 +185,7 @@ async def compute_images(
         q=query.q,
         page=query.page,
         page_size=query.page_size,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -191,13 +193,13 @@ async def compute_images(
 @router.get("/api/v1/compute/jobs/{job_id}", response_model=ApiResponse[ComputeJobDetailResponse])
 async def compute_job_detail(
     job_id: str,
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ComputeJobDetailQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ComputeJobDetailResponse]:
     model_out, meta = await fetch_compute_job_detail(
         session=db,
@@ -206,7 +208,7 @@ async def compute_job_detail(
         kind=query.kind,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -248,13 +250,13 @@ async def compute_job_section(
 
 @router.get("/api/v1/personal/aistation", response_model=ApiResponse[PersonalComputeResponse])
 async def personal_aistation(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[PersonalComputeQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[PersonalComputeResponse]:
     model_out, meta = await fetch_personal_aistation(
         session=db,
@@ -262,7 +264,7 @@ async def personal_aistation(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 

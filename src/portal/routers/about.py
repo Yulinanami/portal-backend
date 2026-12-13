@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Response
 
 from portal.core.responses import PUBLIC_META, SHORT_CACHE, current_request_id, ok_envelope
-from portal.core.security import parse_if_match
+from portal.core.security import ExpectedVersion
 from portal.schemas.about import AboutResponse, AboutUpdate
 from portal.schemas.common import ApiResponse, PublicContextResponse
 from portal.services.about import get_public_about, save_about
@@ -34,13 +34,12 @@ async def about_context(
 
 @router.put("/api/v1/admin/about", response_model=ApiResponse[AboutResponse])
 async def update_about(
-    request: Request,
     response: Response,
     auth: CurrentWriteAdmin,
     db: DBSession,
     payload: AboutUpdate,
+    expected: ExpectedVersion,
 ) -> ApiResponse[AboutResponse]:
-    expected = parse_if_match(request)
     saved = await save_about(
         db,
         actor=auth.user,

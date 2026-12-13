@@ -18,7 +18,7 @@ DocumentModule = Literal[
 class DocumentCreate(BaseModel):
     """单篇文档新增请求。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     id: str = Field(pattern=DOC_ID_PATTERN, description="文档标识，小写字母、数字与连字符")
     module: DocumentModule = Field(description="文档所属平台模块编码")
@@ -36,8 +36,6 @@ class DocumentUpdate(DocumentCreate):
 
 class DocumentImportRequest(BaseModel):
     """文档整库导入请求。"""
-
-    model_config = ConfigDict(extra="ignore")
 
     schema_version: Literal[1] = Field(description="导入格式版本号，固定为 1")
     documents: list[DocumentCreate] = Field(max_length=MAX_DOCS, description="待导入文档列表")

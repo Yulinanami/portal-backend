@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Response
 
 from portal.core.responses import current_request_id, ok_envelope
 from portal.schemas.common import ApiResponse
@@ -27,6 +27,7 @@ from portal.schemas.newapi import (
 )
 from portal.services.auth.session import (
     AppSettings,
+    BypassCache,
     CacheRedis,
     CurrentUser,
     CurrentWriteUser,
@@ -106,13 +107,13 @@ async def model_credential_delete(
 @router.get("/api/v1/model/overview", response_model=ApiResponse[ModelOverviewResponse])
 @router.get("/api/v1/model/usage", response_model=ApiResponse[ModelOverviewResponse])
 async def model_overview(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ModelOverviewQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ModelOverviewResponse]:
     model_out, meta = await fetch_model_overview(
         session=db,
@@ -120,20 +121,20 @@ async def model_overview(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/model/catalog", response_model=ApiResponse[ModelCatalogResponse])
 async def model_catalog(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ModelCatalogQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ModelCatalogResponse]:
     model_out, meta = await fetch_model_catalog(
         session=db,
@@ -141,20 +142,20 @@ async def model_catalog(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
 
 @router.get("/api/v1/model/logs", response_model=ApiResponse[ModelLogListResponse])
 async def model_logs(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ModelLogsQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ModelLogListResponse]:
     model_out, meta = await fetch_model_logs(
         session=db,
@@ -162,7 +163,7 @@ async def model_logs(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)
 
@@ -255,13 +256,13 @@ async def model_key_reveal(
 
 @router.get("/api/v1/dashboard/model", response_model=ApiResponse[ModelDashboardResponse])
 async def model_dashboard(
-    request: Request,
     response: Response,
     auth: CurrentUser,
     db: DBSession,
     settings: AppSettings,
     redis_helper: CacheRedis,
     query: Annotated[ModelDashboardQuery, Query()],
+    bypass_cache: BypassCache,
 ) -> ApiResponse[ModelDashboardResponse]:
     if query.overview == "platform" and auth.user.role_code not in ("admin", "super_admin"):
         raise HTTPException(403, "仅管理员可以执行此操作。")
@@ -271,6 +272,6 @@ async def model_dashboard(
         query=query,
         settings=settings,
         redis_helper=redis_helper,
-        bypass_cache=bool(getattr(request.state, "bypass_cache", False)),
+        bypass_cache=bypass_cache,
     )
     return ok_envelope(response, model_out, meta=meta)

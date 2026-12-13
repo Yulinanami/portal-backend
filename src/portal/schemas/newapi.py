@@ -12,7 +12,7 @@ from portal.schemas.common import BlankFalse, DaysWindow, PaginationQuery, Upstr
 class ModelCredentialBind(BaseModel):
     """个人访问令牌绑定请求；128 长度上限由 service 校验。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     token: str = Field(min_length=1, description="NewAPI 个人访问令牌")
 
@@ -20,7 +20,7 @@ class ModelCredentialBind(BaseModel):
 class ModelKeyCreate(BaseModel):
     """新建密钥请求；名称的 50 字节上限由 service 校验。"""
 
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True)
 
     name: str = Field(min_length=1, description="密钥名称，不超过 50 字节")
 
