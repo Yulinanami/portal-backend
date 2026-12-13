@@ -14,6 +14,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from portal.core.config import Settings
+from portal.core.pagination import slice_page_items
 from portal.core.redis import RedisHelper
 from portal.database import CST, format_cst_date, release_readonly_session, utcnow_naive
 from portal.models import AuditLog, Notification, NotificationSyncCursor, User
@@ -513,14 +514,13 @@ async def fetch_personal_records(
             400, "个人办理记录仅按本人口径查询（上游任务接口要求必传本人标识）。"
         )
 
-    p, s = page, page_size
     actual_scope = "platform" if is_super else "self"
     employee_no = (user.employee_no if user is not None else None) or ""
     if not is_super and not employee_no.strip():
         return PersonalRecordsResponse(
             items=[],
-            page=p,
-            page_size=s,
+            page=page,
+            page_size=page_size,
             total=0,
             summary=PersonalRecordsSummaryResponse(records=0, results=0),
             state="missing_employee_no",
@@ -559,10 +559,9 @@ async def fetch_personal_records(
 
     items.sort(key=lambda record: record.updated, reverse=True)
     state = "not_connected" if queried == 0 else ("partial" if errors else "ready")
-    total = len(items)
-    start = (p - 1) * s
+    paged, p, s, total = slice_page_items(items, page=page, page_size=page_size)
     return PersonalRecordsResponse(
-        items=items[start : start + s],
+        items=paged,
         page=p,
         page_size=s,
         total=total,
