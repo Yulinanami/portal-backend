@@ -75,7 +75,7 @@ async def list_documents_page(
 
     stmt = select(Manual).where(*filters).order_by(Manual.module_code, Manual.id)
     page, page_size = query.page, query.page_size
-    keyword = query.q.strip().casefold()
+    keyword = query.q.casefold()
     if keyword:
         rows = await session.scalars(stmt)
         matches = [row for row in rows if keyword in (row.title + row.markdown).casefold()]

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from portal.schemas.common import PaginationQuery
 
@@ -60,7 +60,9 @@ class DocumentImportRequest(BaseModel):
 class DocumentListQuery(PaginationQuery):
     """文档分页查询参数。"""
 
-    q: str = Field(default="", description="标题或正文关键词搜索")
+    q: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="标题或正文关键词搜索"
+    )
     module: str = Field(default="", description="平台模块筛选")
     kind: str = Field(default="", description="文档类型筛选：操作指南 / 接入文档")
 

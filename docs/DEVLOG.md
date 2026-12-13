@@ -51,6 +51,8 @@
 - 个人办理记录使用 slice_page_items，汇总仍基于全部记录。
 - 单主键锁定查询改用 AsyncSession.get 并指定 with_for_update=True。非主键条件查询不变。
 - 新闻图片引用检查流式读取候选正文，命中即返回并在 finally 中关闭结果集。
+- 文档查询 q、个人首页与办理记录 scope 使用 Pydantic 字段校验去除首尾空白。
+- 合并验证通过。SQLite 与 FakeRedis 隔离测试覆盖三篇导入仅一次配置锁查询、版本递增、失败回滚、分页与导出、全量统计、图片可见性与游标关闭、字段清洗。五类模型的 MySQL 查询均生成 FOR UPDATE，未测试真实并发锁竞争或性能。
 
 ### 2026-12-14 HTTPX 测试请求的 Cookie 传递
 

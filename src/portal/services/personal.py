@@ -503,11 +503,10 @@ async def fetch_personal_records(
     bypass_cache: bool = False,
 ) -> PersonalRecordsResponse:
     """组合科研与数据两端的任务记录并分页：超管全平台，其余本人口径。"""
-    cleaned_scope = scope.strip()
-    if cleaned_scope not in ("", "self", "platform"):
+    if scope not in ("", "self", "platform"):
         raise HTTPException(400, "查询范围参数不正确。")
     is_super = user is not None and user.role_code == "super_admin"
-    if cleaned_scope == "platform" and not is_super:
+    if scope == "platform" and not is_super:
         if user is None or user.role_code not in ("admin", "super_admin"):
             raise HTTPException(403, "仅管理员可以执行此操作。")
         raise HTTPException(

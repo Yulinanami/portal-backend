@@ -24,13 +24,17 @@ class MessageReadAllRequest(BaseModel):
 class PersonalRecordsQuery(PaginationQuery):
     """个人办理记录分页查询参数。"""
 
-    scope: str = Field(default="", description="查询范围：self / platform")
+    scope: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="查询范围：self / platform"
+    )
 
 
 class PersonalHomeQuery(BaseModel):
     """个人首页聚合查询参数。"""
 
-    scope: str = Field(default="", description="查询范围：self / platform")
+    scope: Annotated[str, AfterValidator(str.strip)] = Field(
+        default="", description="查询范围：self / platform"
+    )
 
 
 class PersonalOverviewQuery(BaseModel):
