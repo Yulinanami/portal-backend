@@ -948,8 +948,14 @@ async def _is_asset_referenced(
     if (await session.scalar(cover_stmt.limit(1))) is not None:
         return True
 
-    bodies = (await session.scalars(body_stmt)).all()
-    return any(asset_id in extract_referenced_asset_ids(body) for body in bodies)
+    bodies = await session.stream_scalars(body_stmt)
+    try:
+        async for body in bodies:
+            if asset_id in extract_referenced_asset_ids(body):
+                return True
+        return False
+    finally:
+        await bodies.close()
 
 
 async def load_asset_file(
