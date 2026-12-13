@@ -230,22 +230,8 @@ def _serialize_admin_item(article: NewsArticle, cat: NewsCategory) -> AdminNewsI
 
 
 def _serialize_admin_detail(article: NewsArticle, cat: NewsCategory) -> AdminNewsDetailResponse:
-    status = cast(NewsStatus, article.status)
     return AdminNewsDetailResponse(
-        id=int(article.id),
-        title=article.title,
-        summary=article.summary or "",
-        category_code=cat.code,
-        category_name=cat.name,
-        pinned=int(article.pinned or 0),
-        published_at=format_cst_date(article.published_at, with_time=True, empty=""),
-        cover=_cover_url(article.cover_asset_id),
-        author=article.author_name or "",
-        status=status,
-        status_name=STATUS_NAMES.get(article.status, ""),
-        updated_at=format_cst_date(article.updated_at, with_time=True, empty=""),
-        row_version=int(article.row_version),
-        cover_asset_id=int(article.cover_asset_id) if article.cover_asset_id else None,
+        **_serialize_admin_item(article, cat).model_dump(),
         body_markdown=article.body_markdown,
     )
 
@@ -414,15 +400,7 @@ async def get_public_article(
         return None
     art, cat = row
     return NewsPublicDetailResponse(
-        id=int(art.id),
-        title=art.title,
-        summary=art.summary or "",
-        category_code=cat.code,
-        category_name=cat.name,
-        pinned=int(art.pinned or 0),
-        published_at=format_cst_date(art.published_at, with_time=True, empty=""),
-        cover=_cover_url(art.cover_asset_id),
-        author=art.author_name or "",
+        **_serialize_public_item(art, cat).model_dump(),
         body_markdown=art.body_markdown,
         updated_at=format_cst_date(art.updated_at, with_time=True, empty=""),
     )
